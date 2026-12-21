@@ -8,6 +8,7 @@
         </router-link>
         <nav class="site-nav">
           <router-link to="/docs" class="nav-link">文档</router-link>
+          <router-link to="/kbs" class="nav-link">知识库</router-link>
           <router-link to="/about" class="nav-link active">关于</router-link>
           <button class="nav-start-btn" @click="$router.push('/')">
             立即开始

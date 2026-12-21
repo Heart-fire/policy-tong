@@ -75,6 +75,19 @@ public class PolicyDocumentPreviewService {
         return result;
     }
 
+    /** 反查版本所属知识库，供原文预览做库级读权限校验。 */
+    public UUID kbIdOfVersion(String versionIdRaw) {
+        UUID versionId;
+        try { versionId = UUID.fromString(versionIdRaw == null ? "" : versionIdRaw.trim()); }
+        catch (RuntimeException e) { return null; }
+        List<UUID> rows = jdbc.query("""
+                SELECT d.kb_id FROM policy_corpus.t_policy_version v
+                JOIN policy_corpus.t_policy_document d ON d.id = v.document_id
+                WHERE v.id = ?
+                """, (rs, rowNum) -> rs.getObject(1, UUID.class), versionId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     /** 片段表缺失时回退到版本解析结构块，只提供按片段文本定位。 */
     static List<Map<String, Object>> blocksFromJson(String blocksJson) {
         if (blocksJson == null || blocksJson.isBlank()) return List.of();

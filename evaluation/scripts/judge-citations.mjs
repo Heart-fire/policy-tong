@@ -126,7 +126,8 @@ async function callJudge(userPrompt) {
   }))
 }
 
-const casesById = new Map(JSON.parse(fs.readFileSync(path.join(root, 'evaluation', 'policy-eval-set.json'), 'utf8')).cases.map((c) => [c.id, c]))
+const judgeDatasetFile = opt('--dataset', 'policy-eval-set.json')
+const casesById = new Map(JSON.parse(fs.readFileSync(path.isAbsolute(judgeDatasetFile) ? judgeDatasetFile : path.join(root, 'evaluation', judgeDatasetFile), 'utf8')).cases.map((c) => [c.id, c]))
 
 async function judgeOne(item) {
   const datasetCase = casesById.get(item.id) || {}

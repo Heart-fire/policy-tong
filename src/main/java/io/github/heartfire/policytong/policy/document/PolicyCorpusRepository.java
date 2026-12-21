@@ -2,6 +2,8 @@ package io.github.heartfire.policytong.policy.document;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.heartfire.policytong.policy.ingestion.IngestTaskRepository.Connections;
+import io.github.heartfire.policytong.policy.kb.KbScope;
+import io.github.heartfire.policytong.policy.kb.KnowledgeBase;
 import io.github.heartfire.policytong.policy.parsing.HtmlPolicyParser;
 import org.springframework.ai.document.Document;
 
@@ -39,7 +41,10 @@ public final class PolicyCorpusRepository {
             "/db/policy-corpus/V002__attachment_ingest.sql",
             "/db/policy-corpus/V003__version_metadata.sql",
             "/db/policy-corpus/V004__metadata_snapshot.sql",
-            "/db/policy-corpus/V005__chunk_context.sql"
+            "/db/policy-corpus/V005__chunk_context.sql",
+            "/db/policy-corpus/V006__knowledge_base.sql",
+            "/db/policy-corpus/V007__document_upload_tasks.sql",
+            "/db/policy-corpus/V008__chunk_management.sql"
     };
 
     /** 版本级元数据，来源于采集清单（v2）或附件继承；缺失字段为空的默认值，效力类别默认 UNKNOWN。 */
@@ -254,9 +259,9 @@ public final class PolicyCorpusRepository {
                     String externalId = entry.path("external_id").asText("");
                     String identity = identityKey(entry);
                     execute(connection, """
-                            INSERT INTO policy_corpus.t_policy_document(id,source_id,identity_key,identity_basis)
-                            VALUES(?,?,?,?) ON CONFLICT DO NOTHING
-                            """, documentId, source, identity, externalId.isBlank() ? "SOURCE_URL" : "EXTERNAL_ID");
+                            INSERT INTO policy_corpus.t_policy_document(id,source_id,identity_key,identity_basis,kb_id)
+                            VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
+                            """, documentId, source, identity, externalId.isBlank() ? "SOURCE_URL" : "EXTERNAL_ID", KnowledgeBase.DEFAULT_ID);
                     insertVersion(connection, versionId, documentId, parsed.contentHash(), parsed.recipe(), captureId,
                             parsed.title(), CorpusFiles.JSON.writeValueAsString(parsed.blocks()), metadata);
                     registerAttachments(connection, entry, documentId, versionId, source);
@@ -633,7 +638,142 @@ public final class PolicyCorpusRepository {
         return result;
     }
 
+    /** 用户上传文档的已发布结果。 */
+    public record UploadedDocument(UUID documentId, UUID versionId, String title, int chunks, boolean duplicate) { }
+
+    /** 按知识库与文件内容哈希查找已上传文档，用于重复上传幂等返回。 */
+    public java.util.Optional<UploadedDocument> findUploadedDocument(UUID kbId, String fileSha256) throws SQLException {
+        if (kbId == null || fileSha256 == null || !fileSha256.matches("[0-9a-f]{64}")) return java.util.Optional.empty();
+        String identityKey = "upload:" + kbId + ":" + fileSha256;
+        try (var connection = connections.open(); var statement = connection.prepareStatement("""
+                SELECT d.id, i.version_id, v.title,
+                       (SELECT count(*) FROM policy_corpus.t_policy_chunk c WHERE c.version_id=i.version_id) AS chunks
+                FROM policy_corpus.t_policy_document d
+                JOIN policy_corpus.t_document_index i ON i.document_id=d.id
+                JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
+                WHERE d.source_id='user-upload' AND d.identity_key=? AND d.kb_id=?
+                """)) {
+            statement.setString(1, identityKey);
+            statement.setObject(2, kbId);
+            try (var result = statement.executeQuery()) {
+                if (!result.next()) return java.util.Optional.empty();
+                return java.util.Optional.of(new UploadedDocument(result.getObject(1, UUID.class),
+                        result.getObject(2, UUID.class), result.getString(3), result.getInt(4), true));
+            }
+        }
+    }
+
+    /** 保存用户上传文档：短事务内登记文档、版本、分块、向量、元数据快照与发布指针。 */
+    public UploadedDocument saveUploadedDocument(UUID kbId, String fileName, String fileSha256, String title,
+                                                 String recipe, List<HtmlPolicyParser.Block> chunks,
+                                                 Profile profile, List<float[]> vectors, String datasetRoot,
+                                                 String rawPath) throws SQLException, IOException {
+        if (kbId == null) throw new IllegalArgumentException("知识库标识不能为空");
+        if (fileSha256 == null || !fileSha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("文件哈希无效");
+        if (title == null || title.isBlank()) throw new IllegalArgumentException("文档标题不能为空");
+        if (chunks == null || chunks.isEmpty()) throw new IllegalArgumentException("文档没有可索引分块");
+        if (vectors == null || vectors.size() != chunks.size()) throw new IllegalArgumentException("向量与分块数量不一致");
+        for (float[] vector : vectors) vectorLiteral(vector, profile.dimensions());
+        String sourceId = "user-upload";
+        String identityKey = "upload:" + kbId + ":" + fileSha256;
+        UUID documentId = CorpusFiles.id(sourceId + "\n" + identityKey);
+        String blocksJson = CorpusFiles.JSON.writeValueAsString(chunks);
+        String contentHash = CorpusFiles.hash((title + "\n" + blocksJson).getBytes(StandardCharsets.UTF_8));
+        UUID versionId = CorpusFiles.id(documentId + "\n" + recipe + "\n" + contentHash);
+        UUID captureId = CorpusFiles.id(documentId + "\ncapture\n" + fileSha256);
+        OffsetDateTime observed = OffsetDateTime.now();
+        var manifest = CorpusFiles.JSON.createObjectNode()
+                .put("source", "user-upload").put("kb_id", kbId.toString())
+                .put("file_name", fileName == null ? "" : fileName).put("file_sha256", fileSha256)
+                .put("raw_path", rawPath == null ? "" : rawPath)
+                .put("raw_sha256", fileSha256)
+                .put("uploaded_at", observed.toString());
+        String manifestJson = CorpusFiles.JSON.writeValueAsString(manifest);
+        String manifestHash = CorpusFiles.hash(manifestJson.getBytes(StandardCharsets.UTF_8));
+        String url = "upload://" + (fileName == null || fileName.isBlank() ? "file" : fileName.replace(" ", "%20"));
+        VersionMetadata metadata = new VersionMetadata("", "[]", "", "用户上传", null, null, null, null, "UNKNOWN", "");
+        try (var connection = connections.open()) {
+            connection.setAutoCommit(false);
+            try {
+                execute(connection, "SELECT pg_advisory_xact_lock(?)", documentId.getMostSignificantBits());
+                String currentStatus = null;
+                try (var existing = connection.prepareStatement(
+                        "SELECT status FROM policy_corpus.t_policy_document WHERE id=? FOR UPDATE")) {
+                    existing.setObject(1, documentId);
+                    try (var result = existing.executeQuery()) {
+                        if (result.next()) currentStatus = result.getString(1);
+                    }
+                }
+                if (currentStatus != null && ("CANCELLED".equals(currentStatus) || "DELETING".equals(currentStatus))) {
+                    throw new IllegalStateException("DOCUMENT_NOT_ACTIVE");
+                }
+                ensureProfile(connection, profile);
+                if (currentStatus == null) {
+                    execute(connection, """
+                            INSERT INTO policy_corpus.t_policy_document
+                              (id,source_id,identity_key,identity_basis,kb_id,title,file_name,status,error_message,updated_at)
+                            VALUES(?,?,?,'EXTERNAL_ID',?,?,?,'PROCESSING','',clock_timestamp())
+                            """, documentId, sourceId, identityKey, kbId, title, fileName == null ? "" : fileName);
+                }
+                // origin_capture_id 为延迟外键：版本先写，随后登记同一事务内的来源观察记录。
+                insertVersion(connection, versionId, documentId, contentHash, recipe, captureId, title, blocksJson, metadata);
+                execute(connection, """
+                        INSERT INTO policy_corpus.t_source_capture
+                          (id,source_id,batch_id,url,observed_at,dataset_root,manifest_entry,entry_hash,status,version_id,error_message)
+                        VALUES(?,?,?,?,?,?,?::jsonb,?,?,?,?)
+                        ON CONFLICT (id) DO UPDATE SET
+                          observed_at=EXCLUDED.observed_at, dataset_root=EXCLUDED.dataset_root,
+                          manifest_entry=EXCLUDED.manifest_entry, entry_hash=EXCLUDED.entry_hash,
+                          status='INDEXED', version_id=EXCLUDED.version_id, error_message=NULL
+                        """, captureId, sourceId, "upload-" + documentId, url, observed,
+                        datasetRoot == null || datasetRoot.isBlank() ? "upload" : datasetRoot,
+                        manifestJson, manifestHash, "INDEXED", versionId, null);
+                for (int i = 0; i < chunks.size(); i++) {
+                    HtmlPolicyParser.Block block = chunks.get(i);
+                    String kind = block.kind() == null ? "PARAGRAPH" : block.kind().toUpperCase(java.util.Locale.ROOT);
+                    if (!java.util.Set.of("HEADING", "PARAGRAPH", "TABLE").contains(kind)) kind = "PARAGRAPH";
+                    String contextHeader = block.context() == null ? "" : block.context();
+                    UUID chunkId = CorpusFiles.id(versionId + "\n" + i);
+                    execute(connection, """
+                            INSERT INTO policy_corpus.t_policy_chunk(id,version_id,ordinal,block_id,kind,location,text,embedding_text,context_header)
+                            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                            """, chunkId, versionId, i, block.id() == null || block.id().isBlank() ? "b" + (i + 1) : block.id(),
+                            kind, block.location() == null || block.location().isBlank() ? "p:" + (i + 1) : block.location(),
+                            block.text(), embeddingText(title, contextHeader, block.text()), contextHeader);
+                    execute(connection, """
+                            INSERT INTO policy_corpus.t_policy_embedding(chunk_id,version_id,profile_id,dimensions,embedding)
+                            VALUES(?,?,?,?,?::vector) ON CONFLICT DO NOTHING
+                            """, chunkId, versionId, profile.id(), profile.dimensions(),
+                            vectorLiteral(vectors.get(i), profile.dimensions()));
+                }
+                UUID metadataId = ensureMetadataSnapshot(connection, sourceId, documentId, metadata, captureId, observed);
+                execute(connection, """
+                        INSERT INTO policy_corpus.t_document_index(document_id,profile_id,version_id,metadata_id,capture_id,observed_at)
+                        VALUES(?,?,?,?,?,?)
+                        ON CONFLICT (document_id,profile_id) DO UPDATE SET
+                          version_id=EXCLUDED.version_id, metadata_id=EXCLUDED.metadata_id,
+                          capture_id=EXCLUDED.capture_id, observed_at=EXCLUDED.observed_at
+                        """, documentId, profile.id(), versionId, metadataId, captureId, observed);
+                execute(connection, """
+                        UPDATE policy_corpus.t_policy_document
+                        SET title=?, file_name=?, status='COMPLETED', error_message='', updated_at=clock_timestamp()
+                        WHERE id=?
+                        """, title, fileName == null ? "" : fileName, documentId);
+                connection.commit();
+                return new UploadedDocument(documentId, versionId, title, chunks.size(), false);
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            }
+        }
+    }
+
     public List<Document> search(Profile profile, float[] query, int topK, double threshold) throws SQLException {
+        return search(profile, query, topK, threshold, KbScope.defaultPolicy());
+    }
+
+    public List<Document> search(Profile profile, float[] query, int topK, double threshold, KbScope scope) throws SQLException {
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         String vector = vectorLiteral(query, profile.dimensions());
         try (var connection = connections.open()) {
             verifyProfile(connection, profile);
@@ -660,8 +800,9 @@ public final class PolicyCorpusRepository {
                            m.validity_raw,
                            1-(e.embedding <=> ?::vector) AS score
                     FROM policy_corpus.t_document_index i
+                    JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id AND doc.kb_id = ANY(?::uuid[])
                     JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
-                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id
+                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id AND c.is_enabled=TRUE
                     JOIN policy_corpus.t_policy_embedding e ON e.chunk_id=c.id AND e.profile_id=i.profile_id
                     JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
                     LEFT JOIN LATERAL (
@@ -681,8 +822,10 @@ public final class PolicyCorpusRepository {
                            OR att.id IS NOT NULL)
                     ORDER BY e.embedding <=> ?::vector,c.id LIMIT ?
                     """)) {
-                statement.setString(1, vector); statement.setString(2, profile.id()); statement.setString(3, vector);
-                statement.setDouble(4, threshold); statement.setString(5, vector); statement.setInt(6, topK);
+                statement.setString(1, vector);
+                statement.setArray(2, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
+                statement.setString(3, profile.id()); statement.setString(4, vector);
+                statement.setDouble(5, threshold); statement.setString(6, vector); statement.setInt(7, topK);
                 List<Document> documents = new ArrayList<>();
                 try (var result = statement.executeQuery()) {
                     while (result.next()) {
@@ -698,7 +841,12 @@ public final class PolicyCorpusRepository {
     }
 
     public List<Document> searchKeywords(Profile profile, String[] terms, int limit) throws SQLException {
+        return searchKeywords(profile, terms, limit, KbScope.defaultPolicy());
+    }
+
+    public List<Document> searchKeywords(Profile profile, String[] terms, int limit, KbScope scope) throws SQLException {
         if (terms.length == 0) return List.of();
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         try (var connection = connections.open(); var statement = connection.prepareStatement("""
                 WITH terms(term) AS (
                     SELECT DISTINCT lower(t) FROM unnest(?::text[]) AS t
@@ -726,8 +874,9 @@ public final class PolicyCorpusRepository {
                            m.validity_raw,
                            lower(c.text) AS body
                     FROM policy_corpus.t_document_index i
+                    JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id AND doc.kb_id = ANY(?::uuid[])
                     JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
-                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id
+                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id AND c.is_enabled=TRUE
                     JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
                     LEFT JOIN LATERAL (
                         SELECT a.id, a.attachment_url, a.anchor_text, a.raw_path AS attachment_raw_path,
@@ -772,7 +921,8 @@ public final class PolicyCorpusRepository {
                 LIMIT ?
                 """)) {
             statement.setArray(1, connection.createArrayOf("text", terms));
-            statement.setString(2, profile.id()); statement.setInt(3, limit);
+            statement.setArray(2, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
+            statement.setString(3, profile.id()); statement.setInt(4, limit);
             List<Document> documents = new ArrayList<>();
             try (var result = statement.executeQuery()) {
                 while (result.next()) documents.add(evidenceDocument(result, profile));
@@ -833,7 +983,7 @@ public final class PolicyCorpusRepository {
                     LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
                     JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
                     JOIN policy_corpus.t_policy_chunk seed ON seed.version_id=i.version_id AND seed.id=?
-                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=seed.version_id
+                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=seed.version_id AND c.is_enabled=TRUE
                     WHERE i.profile_id=?
                       AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
                            OR att.id IS NOT NULL)
@@ -910,7 +1060,7 @@ public final class PolicyCorpusRepository {
                            m.validity_raw
                     FROM ref r
                     JOIN bounds pb ON pb.start_ord=r.prev_start
-                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=(SELECT id FROM target) AND c.ordinal>=pb.start_ord AND c.ordinal<pb.end_ord
+                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=(SELECT id FROM target) AND c.is_enabled=TRUE AND c.ordinal>=pb.start_ord AND c.ordinal<pb.end_ord
                     JOIN policy_corpus.t_document_index i ON i.version_id=c.version_id AND i.profile_id=?
                     JOIN policy_corpus.t_policy_version v ON v.id=c.version_id
                     JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
@@ -968,7 +1118,7 @@ public final class PolicyCorpusRepository {
                                m.validity_status,
                                m.validity_raw
                         FROM policy_corpus.t_policy_chunk c
-                        JOIN policy_corpus.t_policy_version v ON v.id=c.version_id
+                        JOIN policy_corpus.t_policy_version v ON v.id=c.version_id AND c.is_enabled=TRUE
                         JOIN policy_corpus.t_document_index i ON i.version_id=v.id AND i.profile_id=?
                         JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
                         LEFT JOIN LATERAL (

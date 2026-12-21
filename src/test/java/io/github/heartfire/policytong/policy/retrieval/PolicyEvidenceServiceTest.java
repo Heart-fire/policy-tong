@@ -97,6 +97,42 @@ class PolicyEvidenceServiceTest {
         assertEquals("其他条款", bundle.evidence().get(1).title());
     }
 
+    @Test void districtFilterDropsOtherDistrictsWhileKeepingLocalCityAndUnknownEvidence() {
+        var service = serviceReturning(List.of(
+                new Document("顺义区的历史标注资料", Map.of("title", "北京市顺义区惠企申报办法", "region", "北京市")),
+                new Document("朝阳区的机关资料", Map.of("title", "惠企材料清单",
+                        "issuing_organs", "[\"北京市朝阳区人力资源和社会保障局\"]")),
+                new Document("通州区申报条件", Map.of("title", "本区申报规则", "region", "通州区")),
+                new Document("全市通用材料", Map.of("title", "北京市申报通则", "region", "北京市")),
+                new Document("地区待确认的条款", Map.of("title", "申报注意事项"))));
+        String question = "通州区惠企补贴需要哪些材料？";
+
+        var unscoped = service.retrieve(question, DAY, null);
+        var scoped = service.retrieve(question, DAY);
+
+        assertEquals(5, unscoped.evidence().size());
+        assertEquals(List.of("本区申报规则", "北京市申报通则", "申报注意事项"),
+                scoped.evidence().stream().map(PolicyEvidenceService.Evidence::title).toList());
+        assertEquals(List.of("E1", "E2", "E3"),
+                scoped.evidence().stream().map(PolicyEvidenceService.Evidence::id).toList());
+    }
+
+    @Test void comparisonOrConflictingDistrictMetadataDoesNotDiscardEvidence() {
+        var service = serviceReturning(List.of(
+                new Document("通州申请依据", Map.of("title", "通州区申领办法", "region", "通州区")),
+                new Document("海淀申请依据", Map.of("title", "海淀区申领办法", "region", "海淀区")),
+                new Document("联发文件正文", Map.of("title", "顺义区联合行动文件", "region", "顺义区",
+                        "issuing_organs", "[\"顺义区商务局\",\"朝阳区商务局\"]")),
+                new Document("市区联发正文", Map.of("title", "市区联发文件", "region", "顺义区",
+                        "issuing_organs", "[\"顺义区商务局\",\"北京市商务局\"]"))));
+
+        assertEquals(4, service.retrieve("比较通州区和海淀区的条件", DAY).evidence().size());
+        assertEquals(4, service.retrieve("惠企政策有什么条件？", DAY).evidence().size());
+        assertEquals(List.of("通州区申领办法", "顺义区联合行动文件", "市区联发文件"),
+                service.retrieve("通州区有什么条件？", DAY).evidence().stream()
+                        .map(PolicyEvidenceService.Evidence::title).toList());
+    }
+
     @Test void abolitionNoticeMarksAbolishedDocumentInSameEvidenceAndContextShowsWrittenDate() {
         Map<String, Object> noticeMeta = new java.util.HashMap<>();
         noticeMeta.put("document_id", "notice-1");

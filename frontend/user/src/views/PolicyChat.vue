@@ -36,10 +36,14 @@
       </div>
       <ElButton class="new-chat" :icon="ChatDotRound" @click="handleNewChat">新建对话</ElButton>
       <nav class="feature-nav" aria-label="个人功能">
-        <button type="button" @click="openFavorites">
+        <button type="button" :class="{ active: isFavoritesRoute }" @click="openFavorites">
           <ElIcon aria-hidden="true"><Star /></ElIcon>
           收藏夹
           <span v-if="authUser && favorites.length" class="favorite-count">{{ favorites.length }}</span>
+        </button>
+        <button type="button" :class="{ active: isKnowledgeRoute }" @click="router.push('/kbs')">
+          <ElIcon aria-hidden="true"><FolderOpened /></ElIcon>
+          知识库
         </button>
       </nav>
       <div id="policy-history-search" v-show="historySearchOpen" class="history-search">
@@ -183,7 +187,10 @@
       </footer>
     </aside>
     </div>
-    <main class="chat-workspace" :class="{ 'welcome-mode': !hasConversation }">
+    <main v-if="isKnowledgeRoute" class="shell-content-main">
+      <router-view />
+    </main>
+    <main v-else class="chat-workspace" :class="{ 'welcome-mode': !hasConversation }">
       <header class="workspace-header">
         <div class="header-left">
           <button
@@ -1394,8 +1401,9 @@
 <script setup>
 import { computed, ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useHead } from '@vueuse/head'
+import { useRoute, useRouter } from 'vue-router'
 import { ElButton, ElIcon, ElInput } from 'element-plus'
-import { Aim, ArrowDown, ArrowUp, ChatDotRound, Check, Close, EditPen, Hide, Lightning, Lock, QuestionFilled, RefreshRight, Search, Setting, Star, SwitchButton, Top, User, UserFilled, View } from '@element-plus/icons-vue'
+import { Aim, ArrowDown, ArrowUp, ChatDotRound, Check, Close, EditPen, FolderOpened, Hide, Lightning, Lock, QuestionFilled, RefreshRight, Search, Setting, Star, SwitchButton, Top, User, UserFilled, View } from '@element-plus/icons-vue'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/icon/style/css'
 import 'element-plus/es/components/input/style/css'
@@ -1445,6 +1453,11 @@ useHead({
     }
   ]
 })
+
+const router = useRouter()
+const route = useRoute()
+const isKnowledgeRoute = computed(() => route.name === 'KnowledgeBases')
+const isFavoritesRoute = computed(() => route.name === 'Favorites')
 
 const chatModes = [
   { value: 'qa', label: '快速回答', description: '基于知识库快速作答', icon: Lightning },
@@ -1718,6 +1731,7 @@ function rememberTemporarySession() {
 
 async function selectSession(session) {
   stopGenerate()
+  if (route.path !== '/') router.push('/')
   favoritesView.value = ''
   profileView.value = false
   accountMenuOpen.value = false
@@ -2061,6 +2075,12 @@ function openFavorites() {
     requireLogin('收藏夹')
     return
   }
+  accountMenuOpen.value = false
+  if (route.name !== 'Favorites') router.push('/favorites')
+  else openFavoritesList()
+}
+
+function openFavoritesList() {
   exitSelectionMode()
   profileView.value = false
   favoritesView.value = 'list'
@@ -2205,6 +2225,7 @@ async function continueFromFavorite(fav) {
     favoritesView.value = ''
     activeFavorite.value = null
     favoriteDetailNotice.value = ''
+    if (route.path !== '/') router.push('/')
     scrollToBottom()
   } catch (error) {
     favoriteDetailNotice.value =
@@ -2423,6 +2444,7 @@ async function loadCurrentUser() {
 
 function openProfileFromMenu() {
   accountMenuOpen.value = false
+  if (route.path !== '/') router.push('/')
   favoritesView.value = ''
   activeFavorite.value = null
   exitSelectionMode()
@@ -3081,6 +3103,7 @@ const copyMessage = async (msg, index) => {
 
 const handleNewChat = () => {
   stopGenerate()
+  if (route.path !== '/') router.push('/')
   closeModeMenu()
   favoritesView.value = ''
   profileView.value = false
@@ -3146,10 +3169,37 @@ function handleGlobalKeydown(event) {
   if (loginFeature.value && !loginSubmitting.value) closeLogin()
 }
 
+let authLoaded = false
+function syncRouteView() {
+  if (route.name === 'KnowledgeBases') {
+    favoritesView.value = ''
+    profileView.value = false
+    activeFavorite.value = null
+    return
+  }
+  if (route.name === 'Favorites') {
+    profileView.value = false
+    if (authUser.value) openFavoritesList()
+    else if (authLoaded) {
+      router.replace('/')
+      requireLogin('收藏夹')
+    }
+    return
+  }
+  if (favoritesView.value) {
+    favoritesView.value = ''
+    activeFavorite.value = null
+  }
+}
+watch(() => route.name, syncRouteView, { immediate: true })
+watch(authUser, () => { if (route.name === 'Favorites') syncRouteView() })
+
 onMounted(() => {
   chatId.value = crypto.randomUUID()
   loadCurrentUser().then(() => {
+    authLoaded = true
     if (authUser.value) syncAccountData()
+    syncRouteView()
   })
   loadModels()
   loadWritingTypes()
@@ -6039,5 +6089,19 @@ onBeforeUnmount(() => {
   .auth-heading h2 {
     font-size: 22px;
   }
+}
+
+.shell-content-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100dvh;
+  overflow-y: auto;
+  background: #fff;
+}
+.feature-nav button.active {
+  background: #eaf1ff;
+  color: #2563eb;
+  font-weight: 600;
 }
 </style>

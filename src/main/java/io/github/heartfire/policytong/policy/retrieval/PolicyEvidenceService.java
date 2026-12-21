@@ -1,5 +1,6 @@
 package io.github.heartfire.policytong.policy.retrieval;
 
+import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.rag.QueryRewriter;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -89,20 +90,35 @@ public class PolicyEvidenceService {
     }
 
     public Bundle retrieve(String originalQuestion, LocalDate asOf) {
-        return retrieve(originalQuestion, searchLimit(), asOf);
+        return retrieve(originalQuestion, asOf, originalQuestion);
+    }
+
+    public Bundle retrieve(String retrievalInput, LocalDate asOf, String currentQuestion) {
+        return retrieveInScope(retrievalInput, asOf, currentQuestion, KbScope.defaultPolicy());
+    }
+
+    public Bundle retrieveInScope(String originalQuestion, LocalDate asOf, KbScope scope) {
+        return retrieveInScope(originalQuestion, asOf, originalQuestion, scope);
+    }
+
+    /** 在已授权知识库范围内检索并组装证据；scope 为空或空库集合直接失败关闭。 */
+    public Bundle retrieveInScope(String retrievalInput, LocalDate asOf, String currentQuestion, KbScope scope) {
+        return retrieve(retrievalInput, searchLimit(), asOf,
+                PolicyDistrictScope.singleRequestedDistrict(currentQuestion), scope);
     }
 
     public Bundle retrieveForPreparation(String originalQuestion) {
         // 办事准备需要同时核对条件、材料和例外条款。
-        return retrieve(originalQuestion, Math.max(topK, 16), todayAsOf());
+        return retrieve(originalQuestion, Math.max(topK, 16), todayAsOf(), null, KbScope.defaultPolicy());
     }
 
     private static LocalDate todayAsOf() { return LocalDate.now(ZoneId.of("Asia/Shanghai")); }
 
-    private Bundle retrieve(String originalQuestion, int limit, LocalDate asOf) {
+    private Bundle retrieve(String originalQuestion, int limit, LocalDate asOf, String requestedDistrict, KbScope scope) {
         if (asOf == null) throw new IllegalArgumentException("基准日不能为空");
-        var search = search(originalQuestion, limit);
-        return assemble(search.query(), originalQuestion, asOf, search.documents(), limit);
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
+        var search = search(originalQuestion, limit, scope);
+        return assemble(search.query(), originalQuestion, asOf, search.documents(), limit, requestedDistrict);
     }
 
     record SearchResult(String query, List<Document> documents) { }
@@ -112,24 +128,41 @@ public class PolicyEvidenceService {
     }
 
     SearchResult search(String originalQuestion, int limit) {
+        return search(originalQuestion, limit, KbScope.defaultPolicy());
+    }
+
+    SearchResult search(String originalQuestion, int limit, KbScope scope) {
         String query;
         try { query = rewriter.doQueryRewrite(originalQuestion); }
         catch (RuntimeException e) { query = originalQuestion; }
         if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
         if (query == null || query.isBlank()) query = originalQuestion;
-        return new SearchResult(query, searchDocuments(query, originalQuestion, limit));
+        return new SearchResult(query, searchDocuments(query, originalQuestion, limit, scope));
     }
 
     List<Document> searchDocuments(String query, String originalQuestion, int limit) {
+        return searchDocuments(query, originalQuestion, limit, KbScope.defaultPolicy());
+    }
+
+    List<Document> searchDocuments(String query, String originalQuestion, int limit, KbScope scope) {
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         SearchRequest request = SearchRequest.builder().query(query)
                 .topK(limit).similarityThreshold(threshold).build();
         var documents = store instanceof PolicyHybridRetriever hybrid
-                ? hybrid.hybridSearch(originalQuestion, request)
+                ? hybrid.hybridSearch(originalQuestion, request, scope)
                 : store.similaritySearch(request);
         return documents == null ? List.of() : documents;
     }
 
-    Bundle assemble(String query, String originalQuestion, LocalDate asOf, List<Document> documents, int limit) {
+    Bundle assemble(String query, String originalQuestion, LocalDate asOf, List<Document> documents, int limit,
+                    String requestedDistrict) {
+        if (requestedDistrict != null) {
+            documents = documents.stream().filter(document -> {
+                Map<String, Object> metadata = document.getMetadata();
+                return !PolicyDistrictScope.isOtherDistrict(requestedDistrict, value(metadata, "region", ""),
+                        value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")));
+            }).toList();
+        }
         if (!HISTORICAL_OR_VALIDITY_INTENT.matcher(originalQuestion == null ? "" : originalQuestion).matches()) {
             documents = documents.stream()
                     .sorted(Comparator.comparingInt(document -> rank(effectiveness(document.getMetadata(), asOf))))

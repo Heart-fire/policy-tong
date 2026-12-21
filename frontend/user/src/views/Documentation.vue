@@ -1,645 +1,387 @@
 <template>
-  <div class="doc-page">
-    <header class="site-header">
-      <div class="header-inner">
-        <router-link to="/" class="brand">
+  <div class="docs-site">
+    <header class="docs-header">
+      <div class="docs-header-inner">
+        <router-link to="/docs" class="docs-brand">
           <img class="brand-logo" src="/logo.svg" alt="政策通" />
           <span class="brand-name">政策通</span>
+          <span class="brand-divider">/</span>
+          <span class="brand-sub">文档</span>
         </router-link>
-        <nav class="site-nav">
-          <router-link to="/docs" class="nav-link active">文档</router-link>
-          <router-link to="/about" class="nav-link">关于</router-link>
-          <button class="nav-start-btn" @click="$router.push('/')">
-            立即开始
-          </button>
+        <nav class="docs-top-nav" aria-label="文档导航">
+          <router-link to="/docs/01-产品介绍" class="top-link">产品介绍</router-link>
+          <router-link to="/docs/02-安装部署与快速开始" class="top-link">快速开始</router-link>
+          <router-link to="/docs/03-总体架构" class="top-link">架构</router-link>
+          <router-link to="/docs/08-API参考" class="top-link">API 参考</router-link>
+          <router-link to="/" class="open-app-btn">打开应用</router-link>
         </nav>
       </div>
     </header>
 
-    <main class="doc-main">
-      <div class="doc-container">
-        <aside class="doc-sidebar">
-          <div class="sidebar-sticky">
-            <h3 class="sidebar-title">目录</h3>
-            <ul class="sidebar-nav">
-              <li v-for="section in sections" :key="section.id">
-                <a
-                  :href="'#' + section.id"
-                  class="sidebar-link"
-                  :class="{ active: activeSection === section.id }"
-                  @click.prevent="scrollTo(section.id)"
-                  >{{ section.title }}</a
-                >
-              </li>
-            </ul>
-          </div>
-        </aside>
-
-        <div class="doc-content">
-          <section :id="sections[0].id" class="doc-section">
-            <h2 class="section-title">{{ sections[0].title }}</h2>
-            <p class="section-desc">
-              打开首页即可直接提问。游客无需登录，登录账号后可使用深度分析。
-              当前资料库已收录海淀区灵活就业社会保险补贴的政策和解读，回答附原文引用与官网链接。
-            </p>
-            <div class="feature-grid">
-              <div class="feature-card">
-                <div class="feature-icon">
-                  <svg
-                    width="22"
-                    height="22"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  >
-                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                  </svg>
-                </div>
-                <h3>政策问答</h3>
-                <p>
-                  基于已入库政策资料检索并生成回答，支持多轮追问。适合查询申请材料、条件、办理地点和政策变化。
-                </p>
-                <button class="feature-btn" @click="$router.push('/')">
-                  开始提问
-                </button>
-              </div>
-              <div class="feature-card">
-                <div class="feature-icon">
-                  <svg
-                    width="22"
-                    height="22"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  >
-                    <circle cx="11" cy="11" r="8" />
-                    <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                  </svg>
-                </div>
-                <h3>深度分析</h3>
-                <p>
-                  登录后切换到深度思考模式，系统按证据缺口在知识库内补查，适合核对多个政策来源。
-                </p>
-                <button class="feature-btn" @click="$router.push('/')">
-                  去体验（需登录）
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section :id="sections[1].id" class="doc-section">
-            <h2 class="section-title">{{ sections[1].title }}</h2>
-            <div class="steps">
-              <div class="step">
-                <div class="step-number">1</div>
-                <div class="step-body">
-                  <h3>输入问题</h3>
-                  <p>
-                    在首页输入框中描述事项、地区和个人情况，也可以直接点击下方推荐问题。回答会先给结论，再针对影响结论的缺失条件追问。
-                  </p>
-                </div>
-              </div>
-              <div class="step">
-                <div class="step-number">2</div>
-                <div class="step-body">
-                  <h3>选择回答模式</h3>
-                  <p>
-                    <strong>政策问答</strong> — 游客即可使用，基于已入库资料检索回答。<br />
-                    <strong>深度思考</strong> — 登录后按证据缺口补查库内政策，合并原文证据后生成分析。
-                  </p>
-                </div>
-              </div>
-              <div class="step">
-                <div class="step-number">3</div>
-                <div class="step-body">
-                  <h3>查看原文依据</h3>
-                  <p>
-                    点击回答中的引用编号可打开右侧“引用原文”面板，系统会定位到对应政策原文并高亮被引用的段落；面板顶部可查看文号、发文机关、发布日期和时效标注，并可点击“官方原文”前往官网核对。
-                  </p>
-                </div>
-              </div>
-              <div class="step">
-                <div class="step-number">4</div>
-                <div class="step-body">
-                  <h3>游客与账号</h3>
-                  <p>
-                    游客可以直接提问、追问、复制回答和查看引用，临时对话只保存在当前页面，刷新后清空。
-                    点击右上角“登录”可注册或登录账号；登录后可使用深度分析，退出后回到游客状态。收藏、反馈、政策匹配、账号历史和跨设备同步暂未开放。
-                  </p>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section :id="sections[2].id" class="doc-section">
-            <h2 class="section-title">{{ sections[2].title }}</h2>
-            <div class="coverage-list">
-              <div class="coverage-card">
-                <span class="coverage-tag">已入库</span>
-                <div>
-                  <h4>海淀区灵活就业社会保险补贴</h4>
-                  <p>
-                    政策正文与政策解读已解析并发布到向量库，支持检索、带引用回答和原文查看。具体以官方最新规定为准。
-                  </p>
-                </div>
-              </div>
-              <div class="coverage-card">
-                <span class="coverage-tag muted">未完成</span>
-                <div>
-                  <h4>附件与图解</h4>
-                  <p>
-                    相关 PDF 附件和图解尚未解析入库，暂不能据此回答细节；完整解析与持久任务仍在建设中。
-                  </p>
-                </div>
-              </div>
-              <div class="coverage-card">
-                <span class="coverage-tag muted">计划中</span>
-                <div>
-                  <h4>其他政策领域</h4>
-                  <p>
-                    社保公积金、交通出行、住房安居、积分落户、创业就业、税收优惠、教育就学、医疗健康等方向按需逐步补充，暂不承诺全面覆盖。
-                  </p>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section :id="sections[3].id" class="doc-section">
-            <h2 class="section-title">{{ sections[3].title }}</h2>
-            <div class="faq-list">
-              <div v-for="(faq, i) in faqs" :key="i" class="faq-item">
-                <button class="faq-question" @click="toggleFaq(i)">
-                  <span>{{ faq.q }}</span>
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    :style="{
-                      transform: openFaqs.includes(i) ? 'rotate(180deg)' : ''
-                    }"
-                    class="faq-arrow"
-                  >
-                    <polyline points="6 9 12 15 18 9" />
-                  </svg>
-                </button>
-                <div class="faq-answer" v-show="openFaqs.includes(i)">
-                  <p>{{ faq.a }}</p>
-                </div>
-              </div>
-            </div>
-          </section>
+    <div class="docs-layout">
+      <aside class="docs-sidebar" aria-label="文档目录">
+        <div v-for="group in docGroups" :key="group.label" class="doc-group">
+          <h2 class="doc-group-label">{{ group.label }}</h2>
+          <nav class="doc-nav">
+            <router-link
+              v-for="item in group.items"
+              :key="item.slug"
+              :to="`/docs/${item.slug}`"
+              class="doc-nav-link"
+              :class="{ active: activeSlug === item.slug }"
+            >{{ item.title }}</router-link>
+          </nav>
         </div>
-      </div>
-    </main>
+        <div class="docs-sidebar-footer">
+          <router-link to="/" class="docs-home-link">← 返回政策通应用</router-link>
+        </div>
+      </aside>
 
-    <footer class="site-footer">
-      © 2026 政策通 · AI 政策咨询平台 · 仅供参考，具体以官方文件为准
-    </footer>
+      <main class="docs-content">
+        <div v-if="loading" class="docs-state">正在加载文档…</div>
+        <div v-else-if="loadError" class="docs-state error" role="alert">{{ loadError }}</div>
+        <article v-else class="markdown-body docs-article" @click="handleContentClick" v-html="renderedHtml"></article>
+        <footer class="docs-footer">
+          <span>政策通文档 · 仅作产品介绍与使用说明</span>
+          <span v-if="prevDoc || nextDoc" class="docs-pager">
+            <button v-if="prevDoc" type="button" @click="goDoc(prevDoc.slug)">← {{ prevDoc.title }}</button>
+            <button v-if="nextDoc" type="button" @click="goDoc(nextDoc.slug)">{{ nextDoc.title }} →</button>
+          </span>
+        </footer>
+      </main>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import { useHead } from '@vueuse/head'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Marked } from 'marked'
+import DOMPurify from 'dompurify'
+import mermaid from 'mermaid'
 
-useHead({
-  title: '文档 - 政策通',
-  meta: [
-    {
-      name: 'description',
-      content: '政策通使用文档：快速开始、使用指南、资料覆盖和常见问题'
-    }
-  ]
-})
+const route = useRoute()
+const router = useRouter()
+const marked = new Marked()
+mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default', fontFamily: 'inherit' })
 
-const sections = [
-  { id: 'quick-start', title: '快速开始' },
-  { id: 'guide', title: '使用指南' },
-  { id: 'domains', title: '资料覆盖' },
-  { id: 'faq', title: '常见问题' }
-]
-
-const faqs = [
+const docGroups = [
   {
-    q: '政策通提供的信息准确吗？',
-    a: '政策通基于已入库的官方政策资料检索并生成回答，正文中的引用编号可以打开原文摘录和官方链接核对。政策可能更新，办理前请以官方最新文件为准。'
+    label: '快速开始',
+    items: [
+      { slug: '01-产品介绍', title: '产品介绍' },
+      { slug: '02-安装部署与快速开始', title: '安装部署与快速开始' }
+    ]
   },
   {
-    q: '游客和登录用户有什么区别？',
-    a: '游客可以直接使用政策问答，临时对话保存在当前页面内存中，刷新后清空。登录后可使用深度分析模式；退出登录后仍可作为游客使用。收藏、反馈、政策匹配、账号历史及跨设备同步暂未开放。'
+    label: '架构与流程',
+    items: [
+      { slug: '03-总体架构', title: '总体架构' },
+      { slug: '04-文档入库与检索问答', title: '文档入库与检索问答' },
+      { slug: '05-知识库与权限管理', title: '知识库与权限管理' },
+      { slug: '06-异步任务与运行治理', title: '异步任务与运行治理' },
+      { slug: '09-知识库文档生命周期', title: '知识库文档生命周期' },
+      { slug: '10-文档详情与分块管理', title: '文档详情与分块管理' }
+    ]
   },
   {
-    q: '深度分析和政策问答有什么区别？',
-    a: '政策问答基于已入库的政策资料检索并直接回答，适合查询材料、条件、地点和流程。深度思考需要登录，可针对证据缺口在知识库内继续查证，适合核对多个政策来源。'
-  },
-  {
-    q: '当前有哪些可用资料？',
-    a: '目前已收录海淀区灵活就业社会保险补贴的政策和解读，政策问答已可基于这些内容回答并给出原文引用。相关 PDF 附件与图解尚未解析入库，其他政策领域仍在逐步补充。'
-  },
-  {
-    q: '引用编号怎么查看原文？',
-    a: '点击回答中的引用编号会打开右侧“引用原文”面板，定位并高亮被引用的原文段落，同时显示文号、发文机关、发布日期和时效标注；点击“官方原文”可打开官网核对完整内容。若回答引用了多份资料，可在面板顶部切换引用编号查看。'
-  },
-  {
-    q: '对话内容会保留吗？',
-    a: '游客对话仅在服务端短期保留用于上下文追问，不写入账号历史；临时会话在页面刷新后清空。登录账号的会话保存在当前会话中（7 天有效）。模型调用会使用外部服务，请勿填写不必要的身份证号等敏感信息。'
+    label: '评测与参考',
+    items: [
+      { slug: '07-评测与验证', title: '评测与验证' },
+      { slug: '08-API参考', title: 'API 参考' }
+    ]
   }
 ]
+const allDocs = docGroups.flatMap((group) => group.items)
+const activeSlug = computed(() => {
+  const slug = Array.isArray(route.params.doc) ? route.params.doc[0] : route.params.doc
+  if (!slug) return '01-产品介绍'
+  try {
+    return decodeURIComponent(String(slug)).replace(/\.md$/, '')
+  } catch {
+    return String(slug).replace(/\.md$/, '')
+  }
+})
+const docIndex = computed(() => allDocs.findIndex((item) => item.slug === activeSlug.value))
+const prevDoc = computed(() => (docIndex.value > 0 ? allDocs[docIndex.value - 1] : null))
+const nextDoc = computed(() => (docIndex.value >= 0 && docIndex.value < allDocs.length - 1 ? allDocs[docIndex.value + 1] : null))
 
-const activeSection = ref('quick-start')
-const openFaqs = ref([])
+const loading = ref(true)
+const loadError = ref('')
+const renderedHtml = ref('')
+let loadToken = 0
 
-const scrollTo = (id) => {
-  activeSection.value = id
-  document.getElementById(id)?.scrollIntoView({
-    behavior: 'smooth',
-    block: 'start'
-  })
+async function loadDoc() {
+  const token = ++loadToken
+  loading.value = true
+  loadError.value = ''
+  const slug = activeSlug.value
+  try {
+    const response = await fetch(`/docs-guide/${encodeURIComponent(slug)}.md`, { cache: 'no-cache' })
+    if (!response.ok) throw new Error(`文档不存在：${slug}`)
+    const markdown = await response.text()
+    if (token !== loadToken) return
+    renderedHtml.value = DOMPurify.sanitize(marked.parse(markdown))
+    const heading = renderedHtml.value.match(/<h1[^>]*>(.*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, '') || '文档'
+    document.title = `${heading} · 政策通文档`
+    loading.value = false
+    await nextTick()
+    await renderMermaidBlocks(token)
+  } catch (e) {
+    if (token !== loadToken) return
+    renderedHtml.value = ''
+    loadError.value = e?.message || '加载文档失败'
+  } finally {
+    if (token === loadToken) loading.value = false
+  }
 }
 
-const toggleFaq = (i) => {
-  const idx = openFaqs.value.indexOf(i)
-  if (idx >= 0) openFaqs.value.splice(idx, 1)
-  else openFaqs.value.push(i)
+async function renderMermaidBlocks(token) {
+  const article = document.querySelector('.docs-article')
+  if (!article) return
+  const blocks = [...article.querySelectorAll('pre > code.language-mermaid')]
+  let index = 0
+  for (const code of blocks) {
+    if (token !== loadToken) return
+    const pre = code.parentElement
+    const source = (code.textContent || '').trim()
+    if (!source || !pre) continue
+    try {
+      const { svg } = await mermaid.render(`mermaid-svg-${Date.now()}-${index++}`, source)
+      if (token !== loadToken) return
+      const wrapper = document.createElement('div')
+      wrapper.className = 'mermaid-diagram'
+      wrapper.innerHTML = svg
+      pre.replaceWith(wrapper)
+    } catch (error) {
+      // Mermaid 语法异常时保留原始源码块，便于排查
+      console.warn('Mermaid 渲染失败', error)
+    }
+  }
 }
+
+function goDoc(slug) {
+  if (!slug) return
+  router.push(`/docs/${slug}`)
+}
+
+function handleContentClick(event) {
+  const link = event.target.closest('a')
+  if (!link) return
+  const rawHref = link.getAttribute('href') || ''
+  if (!rawHref || rawHref.startsWith('http://') || rawHref.startsWith('https://') || rawHref.startsWith('#')) {
+    if (rawHref.startsWith('http')) {
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+    }
+    return
+  }
+  if (rawHref.startsWith('/')) return
+  event.preventDefault()
+  const cleaned = rawHref.replace(/^\.\//, '').replace(/\.md(#.*)?$/, '').split('#')[0]
+  if (cleaned.startsWith('../policy-agent/') || cleaned.startsWith('evaluation/')) {
+    return
+  }
+  router.push(`/docs/${decodeURIComponent(cleaned)}`)
+}
+
+watch(activeSlug, loadDoc, { immediate: true })
 </script>
 
 <style scoped>
-.doc-page {
+.docs-site {
   min-height: 100vh;
   background: #fff;
+  color: #1e293b;
   display: flex;
   flex-direction: column;
-  color: #1e293b;
 }
-
-.site-header {
+.docs-header {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid #e5e9f1;
 }
-.header-inner {
-  max-width: 1100px;
+.docs-header-inner {
+  max-width: 1320px;
   margin: 0 auto;
-  padding: 14px 24px;
+  padding: 12px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  text-decoration: none;
-}
-.brand-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  object-fit: cover;
-  display: block;
-}
-.brand-name {
-  font-size: 16px;
-  font-weight: 600;
-  color: #1e293b;
-}
-.site-nav {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-}
-.nav-link {
-  font-size: 14px;
-  color: #64748b;
-  text-decoration: none;
-  transition: color 0.15s;
-}
-.nav-link:hover,
-.nav-link.active {
-  color: #2563eb;
-  font-weight: 500;
-}
-.nav-start-btn {
-  padding: 7px 16px;
-  border-radius: 9px;
-  background: #2563eb;
-  border: 1px solid #2563eb;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-.nav-start-btn:hover {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
-}
-
-.doc-main {
-  flex: 1;
-  max-width: 1100px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 40px 24px;
-}
-.doc-container {
-  display: flex;
-  gap: 48px;
-}
-
-.doc-sidebar {
-  width: 200px;
-  flex-shrink: 0;
-}
-.sidebar-sticky {
-  position: sticky;
-  top: 80px;
-}
-.sidebar-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #94a3b8;
-  letter-spacing: 0.05em;
-  margin: 0 0 16px;
-}
-.sidebar-nav {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.sidebar-link {
-  display: block;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 14px;
-  color: #64748b;
-  text-decoration: none;
-  transition: all 0.15s;
-}
-.sidebar-link:hover {
-  color: #1e293b;
-  background: #f8f9fc;
-}
-.sidebar-link.active {
-  color: #2563eb;
-  background: #eaf1ff;
-  font-weight: 500;
-}
-
-.doc-content {
-  flex: 1;
-  min-width: 0;
-}
-.doc-section {
-  margin-bottom: 56px;
-  scroll-margin-top: 80px;
-}
-.section-title {
-  font-size: 1.4rem;
-  font-weight: 700;
-  margin: 0 0 16px;
-  color: #1e293b;
-}
-.section-desc {
-  font-size: 0.92rem;
-  color: #64748b;
-  line-height: 1.8;
-  margin: 0 0 24px;
-}
-
-.feature-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
-.feature-card {
-  padding: 24px;
-  border-radius: 14px;
-  border: 1px solid #e5e9f1;
-  background: #fff;
-  transition: border-color 0.2s;
-}
-.feature-card:hover {
-  border-color: #93b4f5;
-}
-.feature-card h3 {
-  font-size: 1rem;
-  font-weight: 600;
-  margin: 12px 0 8px;
-  color: #1e293b;
-}
-.feature-card p {
-  font-size: 0.85rem;
-  color: #64748b;
-  line-height: 1.7;
-  margin: 0 0 16px;
-}
-.feature-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+.docs-brand {
   display: flex;
   align-items: center;
-  justify-content: center;
-  background: #eaf1ff;
-  color: #2563eb;
+  gap: 9px;
+  text-decoration: none;
 }
-.feature-btn {
+.brand-logo { width: 30px; height: 30px; border-radius: 8px; display: block; }
+.brand-name { font-size: 16px; font-weight: 600; color: #1e293b; }
+.brand-divider { color: #cbd5e1; font-size: 14px; }
+.brand-sub { font-size: 14px; color: #64748b; }
+.docs-top-nav { display: flex; align-items: center; gap: 22px; }
+.top-link { font-size: 14px; color: #64748b; text-decoration: none; }
+.top-link:hover, .top-link.router-link-active { color: #2563eb; }
+.open-app-btn {
   padding: 7px 14px;
-  border-radius: 8px;
-  border: 1px solid #dbe2ea;
-  background: #fff;
+  border-radius: 9px;
+  background: #2563eb;
+  color: #fff;
   font-size: 13px;
-  font-weight: 500;
-  color: #2563eb;
-  cursor: pointer;
-  transition: all 0.15s;
+  text-decoration: none;
 }
-.feature-btn:hover {
-  background: #eaf1ff;
-  border-color: #93b4f5;
-}
-
-.steps {
+.open-app-btn:hover { background: #1d4ed8; color: #fff; }
+.docs-layout {
+  flex: 1;
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
   display: flex;
-  flex-direction: column;
   gap: 0;
 }
-.step {
-  display: flex;
-  gap: 18px;
-  padding: 20px 0;
-  border-bottom: 1px solid #e5e9f1;
+.docs-sidebar {
+  width: 258px;
+  flex: 0 0 258px;
+  border-right: 1px solid #eef2f7;
+  padding: 28px 18px 32px 24px;
+  position: sticky;
+  top: 55px;
+  height: calc(100vh - 55px);
+  overflow-y: auto;
 }
-.step:last-child {
-  border-bottom: none;
-}
-.step-number {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: #eaf1ff;
-  color: #2563eb;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.doc-group { margin-bottom: 20px; }
+.doc-group-label {
+  font-size: 12px;
   font-weight: 600;
-  font-size: 14px;
-  flex-shrink: 0;
+  color: #94a3b8;
+  margin: 0 0 6px;
+  padding: 0 10px;
+  letter-spacing: 0.02em;
 }
-.step-body h3 {
-  font-size: 0.95rem;
-  font-weight: 600;
-  margin: 4px 0 6px;
-  color: #1e293b;
+.doc-nav { display: flex; flex-direction: column; gap: 2px; }
+.doc-nav-link {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: #475569;
+  text-decoration: none;
+  line-height: 1.5;
 }
-.step-body p {
-  font-size: 0.88rem;
-  color: #64748b;
-  line-height: 1.8;
-  margin: 0;
+.doc-nav-link:hover { background: #f8fafc; color: #2563eb; }
+.doc-nav-link.active { background: #eaf1ff; color: #2563eb; font-weight: 600; }
+.docs-sidebar-footer { padding: 14px 10px 0; margin-top: 18px; border-top: 1px solid #eef2f7; }
+.docs-home-link { font-size: 12.5px; color: #64748b; text-decoration: none; }
+.docs-home-link:hover { color: #2563eb; }
+.docs-content {
+  flex: 1;
+  min-width: 0;
+  padding: 32px 48px 56px;
+  max-width: 920px;
 }
-.step-body strong {
-  color: #334155;
-  font-weight: 600;
+.docs-state { padding: 48px 0; color: #64748b; font-size: 14px; }
+.docs-state.error { color: #b91c1c; }
+.docs-article { font-size: 15px; line-height: 1.85; color: #334155; }
+.docs-article :deep(h1) {
+  font-size: 30px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0 0 18px;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
 }
-
-.coverage-list {
-  display: grid;
-  gap: 12px;
+.docs-article :deep(h2) {
+  font-size: 21px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 34px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #eef2f7;
 }
-.coverage-card {
-  display: flex;
-  gap: 14px;
-  padding: 18px 20px;
-  border-radius: 12px;
-  background: #fff;
-  border: 1px solid #e5e9f1;
-  align-items: flex-start;
-}
-.coverage-tag {
-  flex-shrink: 0;
-  padding: 3px 9px;
-  border-radius: 6px;
-  background: #eaf1ff;
-  color: #2563eb;
-  font-size: 11px;
-  font-weight: 500;
-  margin-top: 2px;
-}
-.coverage-tag.muted {
+.docs-article :deep(h3) { font-size: 17px; font-weight: 600; color: #0f172a; margin: 24px 0 8px; }
+.docs-article :deep(p) { margin: 0 0 14px; }
+.docs-article :deep(a) { color: #2563eb; text-decoration: none; }
+.docs-article :deep(a:hover) { text-decoration: underline; }
+.docs-article :deep(ul), .docs-article :deep(ol) { margin: 0 0 14px; padding-left: 22px; }
+.docs-article :deep(li) { margin-bottom: 5px; }
+.docs-article :deep(code) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
   background: #f1f5f9;
-  color: #64748b;
+  color: #334155;
+  padding: 1px 5px;
+  border-radius: 4px;
 }
-.coverage-card h4 {
-  font-size: 0.92rem;
-  font-weight: 600;
-  margin: 0 0 4px;
-  color: #1e293b;
+.docs-article :deep(pre) {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 14px 16px;
+  border-radius: 10px;
+  overflow-x: auto;
+  margin: 0 0 16px;
+  line-height: 1.65;
 }
-.coverage-card p {
-  font-size: 0.84rem;
-  color: #64748b;
-  line-height: 1.7;
-  margin: 0;
+.docs-article :deep(pre code) { background: transparent; color: inherit; padding: 0; font-size: 12.5px; }
+.docs-article :deep(table) { width: 100%; border-collapse: collapse; margin: 0 0 18px; font-size: 13.5px; }
+.docs-article :deep(th), .docs-article :deep(td) { border: 1px solid #e5e9f1; padding: 8px 10px; text-align: left; vertical-align: top; }
+.docs-article :deep(th) { background: #f8fafc; font-weight: 600; color: #1e293b; }
+.docs-article :deep(blockquote) {
+  margin: 0 0 16px;
+  padding: 8px 14px;
+  border-left: 3px solid #93c5fd;
+  background: #f8fbff;
+  color: #475569;
 }
-
-.faq-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.faq-item {
-  border-radius: 12px;
-  border: 1px solid #e5e9f1;
-  background: #fff;
-  overflow: hidden;
-}
-.faq-question {
-  width: 100%;
+.docs-article :deep(hr) { border: none; border-top: 1px solid #e5e9f1; margin: 26px 0; }
+.docs-footer {
+  margin-top: 40px;
+  padding-top: 18px;
+  border-top: 1px solid #eef2f7;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 15px 18px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: 0.9rem;
-  font-weight: 500;
-  color: #1e293b;
-  text-align: left;
-  font-family: inherit;
-}
-.faq-question:hover {
-  background: #f8f9fc;
-  border-color: transparent;
-}
-.faq-arrow {
-  transition: transform 0.2s;
-  flex-shrink: 0;
+  gap: 14px;
+  flex-wrap: wrap;
   color: #94a3b8;
-}
-.faq-answer {
-  padding: 0 18px 16px;
-}
-.faq-answer p {
-  font-size: 0.85rem;
-  color: #64748b;
-  line-height: 1.8;
-  margin: 0;
-}
-
-.site-footer {
-  text-align: center;
-  padding: 22px 16px;
   font-size: 12px;
-  color: #94a3b8;
-  border-top: 1px solid #e5e9f1;
+}
+.docs-pager { display: flex; gap: 8px; }
+.docs-pager button {
+  border: 1px solid #e5e9f1;
+  background: #fff;
+  color: #475569;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+.docs-pager button:hover { border-color: #93c5fd; color: #2563eb; }
+@media (max-width: 900px) {
+  .docs-top-nav .top-link { display: none; }
+  .docs-layout { flex-direction: column; }
+  .docs-sidebar {
+    width: 100%;
+    flex: none;
+    position: static;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid #eef2f7;
+    padding: 16px;
+  }
+  .doc-group { margin-bottom: 10px; }
+  .docs-content { padding: 22px 18px 40px; }
 }
 
-@media (max-width: 768px) {
-  .doc-container {
-    flex-direction: column;
-    gap: 24px;
-  }
-  .doc-sidebar {
-    width: 100%;
-  }
-  .sidebar-sticky {
-    position: static;
-  }
-  .sidebar-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  .sidebar-link {
-    padding: 6px 10px;
-    font-size: 13px;
-  }
-  .feature-grid {
-    grid-template-columns: 1fr;
-  }
+.docs-article :deep(.mermaid-diagram) {
+  margin: 0 0 18px;
+  padding: 14px;
+  border: 1px solid #e5e9f1;
+  border-radius: 10px;
+  background: #fff;
+  overflow-x: auto;
 }
-@media (max-width: 640px) {
-  .site-nav {
-    gap: 14px;
-  }
-  .nav-link {
-    display: none;
-  }
-}
+.docs-article :deep(.mermaid-diagram svg) { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 </style>

@@ -1,6 +1,7 @@
 package io.github.heartfire.policytong.policy.document;
 
 import io.github.heartfire.policytong.policy.ingestion.IngestTask;
+import io.github.heartfire.policytong.policy.kb.KnowledgeBase;
 import io.github.heartfire.policytong.policy.ingestion.IngestTaskRepository.Connections;
 import io.github.heartfire.policytong.policy.parsing.HtmlPolicyParser;
 import io.github.heartfire.policytong.policy.parsing.ParsedAttachment;
@@ -135,9 +136,9 @@ public final class AttachmentCorpusRepository {
                 }
                 PolicyCorpusRepository.ensureProfile(connection, profile);
                 execute(connection, """
-                        INSERT INTO policy_corpus.t_policy_document(id, source_id, identity_key, identity_basis)
-                        VALUES(?,?,?, 'SOURCE_URL') ON CONFLICT DO NOTHING
-                        """, documentId, record.sourceId(), identityKey);
+                        INSERT INTO policy_corpus.t_policy_document(id, source_id, identity_key, identity_basis, kb_id)
+                        VALUES(?,?,?, 'SOURCE_URL', ?) ON CONFLICT DO NOTHING
+                        """, documentId, record.sourceId(), identityKey, parentKbId(connection, record.parentDocumentId()));
                 UUID versionId = writeVersionAndChunks(connection, documentId, record, parsed, profile,
                         vectors, identityKey).versionId();
                 UUID metadataId = PolicyCorpusRepository.ensureMetadataSnapshot(connection, record.sourceId(),
@@ -195,9 +196,9 @@ public final class AttachmentCorpusRepository {
                     return FinalizeOutcome.ATTACHMENT_CHANGED;
                 }
                 execute(connection, """
-                        INSERT INTO policy_corpus.t_policy_document(id, source_id, identity_key, identity_basis)
-                        VALUES(?,?,?, 'SOURCE_URL') ON CONFLICT DO NOTHING
-                        """, documentId, record.sourceId(), identityKey);
+                        INSERT INTO policy_corpus.t_policy_document(id, source_id, identity_key, identity_basis, kb_id)
+                        VALUES(?,?,?, 'SOURCE_URL', ?) ON CONFLICT DO NOTHING
+                        """, documentId, record.sourceId(), identityKey, parentKbId(connection, record.parentDocumentId()));
                 UUID versionId = writeVersionAndChunks(connection, documentId, record, parsed, null, null, identityKey).versionId();
                 execute(connection, """
                         UPDATE policy_corpus.t_policy_attachment
@@ -359,6 +360,23 @@ public final class AttachmentCorpusRepository {
                 throw e;
             }
         }
+    }
+
+    /** 附件文档继承父文档所在知识库，避免跨库检索边界漂移。 */
+    private static UUID parentKbId(Connection connection, UUID parentDocumentId) throws SQLException {
+        if (parentDocumentId != null) {
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT kb_id FROM policy_corpus.t_policy_document WHERE id=?")) {
+                statement.setObject(1, parentDocumentId);
+                try (var result = statement.executeQuery()) {
+                    if (result.next()) {
+                        UUID kbId = result.getObject(1, UUID.class);
+                        if (kbId != null) return kbId;
+                    }
+                }
+            }
+        }
+        return KnowledgeBase.DEFAULT_ID;
     }
 
     private record WrittenVersion(UUID versionId, UUID metadataId) { }

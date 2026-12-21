@@ -1,5 +1,6 @@
 package io.github.heartfire.policytong.app;
 
+import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.retrieval.CitationCorrector;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import io.github.heartfire.policytong.policy.retrieval.PolicyResearchService;
@@ -74,7 +75,12 @@ public class PolicyApp {
     /** 指定基准日（为空则按北京时间当天），用于时效问答与评测。 */
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
                                           ChatMemory memory, ChatOptions options, LocalDate asOf) {
-        return streamWithEvidence(question, conversationId, model, memory, options, ANSWER_SKILL, false, asOf);
+        return streamAnswer(question, conversationId, model, memory, options, asOf, KbScope.defaultPolicy());
+    }
+
+    public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
+                                          ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope) {
+        return streamWithEvidence(question, conversationId, model, memory, options, ANSWER_SKILL, false, asOf, scope);
     }
 
     /** 深度分析：按证据缺口在已发布知识库内继续查证。 */
@@ -89,7 +95,12 @@ public class PolicyApp {
 
     public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
                                             ChatMemory memory, ChatOptions options, LocalDate asOf) {
-        return streamWithEvidence(question, conversationId, model, memory, options, ANALYSIS_SKILL, true, asOf);
+        return streamAnalysis(question, conversationId, model, memory, options, asOf, KbScope.defaultPolicy());
+    }
+
+    public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
+                                            ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope) {
+        return streamWithEvidence(question, conversationId, model, memory, options, ANALYSIS_SKILL, true, asOf, scope);
     }
 
     /** 公文写作：按公文写作 Skill 起草，不强制要求知识库命中证据。 */
@@ -124,7 +135,8 @@ public class PolicyApp {
 
     private Flux<StreamEvent> streamWithEvidence(String question, String conversationId, ChatModel model,
                                                  ChatMemory memory, ChatOptions options, String skill,
-                                                 boolean research, LocalDate asOf) {
+                                                 boolean research, LocalDate asOf, KbScope scope) {
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         // 重写与检索在工作线程执行。
         return Flux.defer(() -> {
             var history = memory.get(conversationId).stream()
@@ -139,9 +151,9 @@ public class PolicyApp {
             LocalDate requestDate = asOf == null ? todayDate() : asOf;
             if (!research) {
                 return answerWithEvidence(question, conversationId, model, memory, options, skill,
-                        evidenceService.retrieve(retrievalInput, requestDate));
+                        evidenceService.retrieveInScope(retrievalInput, requestDate, question, scope));
             }
-            return researchService.investigate(retrievalInput, requestDate, model, options)
+            return researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
                         case PolicyResearchService.Result result -> answerWithEvidence(

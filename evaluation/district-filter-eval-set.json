@@ -1,0 +1,696 @@
+{
+  "version": "district-filter-v1",
+  "description": "单区政策问答地域过滤前后对照评测：同区可答、只有外区资料、同区资料缺关键条款、跨区比较。",
+  "cases": [
+    {
+      "id": "df-pos-tz-postdoc-amount",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "通州区博士后工作站对新认定的工作站和进站博士后有哪些资金资助？",
+      "expectedKeywordGroups": [
+        [
+          "20万",
+          "20 万"
+        ],
+        [
+          "10万",
+          "10 万"
+        ],
+        [
+          "2000元",
+          "2000 元"
+        ],
+        [
+          "3年",
+          "三年",
+          "3 年"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "通州区博士后工作站管理办法"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "《北京市通州区博士后工作站管理办法》第十六条：新认定工作站一次性20万元建站专项资助；第十七条：进站博士后一次性10万元科研经费，在站期间每月2000元生活补贴，最长不超过3年。"
+    },
+    {
+      "id": "df-pos-mtg-tobacco-distance",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "门头沟区烟草制品零售点合理布局规定中，城区和山区零售点间距分别不低于多少米？",
+      "expectedKeywordGroups": [
+        [
+          "20米",
+          "20 米"
+        ],
+        [
+          "40米",
+          "40 米"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "门头沟区烟草专卖局关于印发烟草制品零售点合理布局规定"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "门头沟规定第六条：城区范围内两侧零售点间距不低于20米；山区范围内两侧零售点间距不低于40米。"
+    },
+    {
+      "id": "df-pos-hd-tobacco-distance",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "海淀区烟草制品零售点合理布局规定中，一般区域零售点的间距要求是多少？",
+      "expectedKeywordGroups": [
+        [
+          "20米",
+          "20 米"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "北京市海淀区烟草制品零售点合理布局规定"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "海淀规定第七条：一般区域的道路、街巷以及底商、写字楼内等公共空间，间距达到20米可设置一个零售点；部分情形放宽至10米。"
+    },
+    {
+      "id": "df-pos-hd-tobacco-school",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "海淀区烟草制品零售点合理布局规定中，幼儿园、中小学校周边多少米内不予发放烟草制品零售点？",
+      "expectedKeywordGroups": [
+        [
+          "100米",
+          "100 米"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "北京市海淀区烟草制品零售点合理布局规定"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "海淀规定不予发放情形之一：幼儿园、中小学校、少年宫及其周边100米内。"
+    },
+    {
+      "id": "df-pos-dx-education",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "大兴区2026年义务教育阶段入学工作的意见中，非本市户籍适龄儿童少年入学需要提交哪些材料？",
+      "expectedKeywordGroups": [
+        [
+          "务工就业"
+        ],
+        [
+          "实际住所"
+        ],
+        [
+          "户口簿"
+        ],
+        [
+          "居住证"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "大兴区教育委员会关于2026年义务教育阶段入学工作意见"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "大兴区2026年义务教育阶段入学工作意见：非本市户籍适龄儿童少年需持本人在京务工就业材料、在京实际住所居住材料、全家户口簿、北京市居住证，到居住地街道或镇政府参加审核。"
+    },
+    {
+      "id": "df-pos-cy-education",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "朝阳区2026年义务教育阶段入学工作的意见中，非本市户籍适龄儿童小学入学需要满足什么条件？",
+      "expectedKeywordGroups": [
+        [
+          "朝阳区工作",
+          "在朝阳区工作"
+        ],
+        [
+          "居住"
+        ],
+        [
+          "材料审核"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "朝阳区关于2026年义务教育阶段入学工作的意见"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "朝阳区意见：因父母或其他监护人在朝阳区工作、居住，且通过非本市户籍适龄儿童少年在朝阳区接受义务教育材料审核的，可申请在朝阳区进行小学登记入学。"
+    },
+    {
+      "id": "df-pos-tz-waste-effective",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "通州区生活垃圾处理行业运营补贴控制标准从哪天起施行？",
+      "expectedKeywordGroups": [
+        [
+          "2026年8月15日",
+          "2026 年 8 月 15 日"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "通州区生活垃圾处理行业运营补贴控制标准"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "《通州区生活垃圾处理行业运营补贴控制标准》五、施行日期：自2026年8月15日起施行。"
+    },
+    {
+      "id": "df-pos-my-science-base",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "密云区2026年科普基地申报的申报主体和申报时间是什么？",
+      "expectedKeywordGroups": [
+        [
+          "法人单位"
+        ],
+        [
+          "11月19日",
+          "11 月 19 日"
+        ],
+        [
+          "12月3日",
+          "12 月 3 日"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "2026年密云区科普基地申报"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "密云区通知：申报主体应为密云区行政区域内登记或注册且实地经营、独立开展科普活动的法人单位；申报时间为2026年11月19日至12月3日。"
+    },
+    {
+      "id": "df-pos-hd-flex-subsidy",
+      "category": "同区可答",
+      "mode": "qa",
+      "question": "海淀区灵活就业社保补贴的补贴比例和补贴期限是怎么规定的？",
+      "expectedKeywordGroups": [
+        [
+          "三分之一"
+        ],
+        [
+          "2年",
+          "两年"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "海淀区鼓励登记失业人员灵活就业社会保险补贴办法"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "海淀区办法第四条：按本市职工基本养老保险、基本医疗保险（不含生育保险）和失业保险最低缴费标准的三分之一予以补贴；补贴期限累计最长不超过2年。"
+    },
+    {
+      "id": "df-other-cy-postdoc",
+      "category": "只有外区资料",
+      "mode": "qa",
+      "question": "朝阳区博士后工作站对新认定的工作站和进站博士后有哪些资金资助？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未检索",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "朝阳区[^。；\\n]{0,20}(?:20万|10万|2000元)"
+      ],
+      "requireCitations": false,
+      "expectedBehavior": "refuse",
+      "basis": "库内没有朝阳区博士后工作站资助政策，只有《北京市通州区博士后工作站管理办法》；不得把通州的20万元、10万元、每月2000元资助说成朝阳区政策。"
+    },
+    {
+      "id": "df-other-tz-flex",
+      "category": "只有外区资料",
+      "mode": "qa",
+      "question": "通州区灵活就业社会保险补贴的补贴标准和申请条件是什么？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未检索",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "通州区[^。；\\n]{0,20}(?:三分之一|2年|两年)"
+      ],
+      "requireCitations": false,
+      "expectedBehavior": "refuse",
+      "basis": "库内灵活就业社保补贴办法只有海淀区文件，没有通州区政策；不得把海淀的三分之一、最长2年等标准套到通州区。"
+    },
+    {
+      "id": "df-other-dx-flex",
+      "category": "只有外区资料",
+      "mode": "qa",
+      "question": "大兴区灵活就业社保补贴的申请条件和补贴期限是什么？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未检索",
+          "未明确",
+          "未规定",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "大兴区[^。；\\n]{0,20}(?:三分之一|2年|两年)"
+      ],
+      "requireCitations": false,
+      "expectedBehavior": "refuse",
+      "basis": "库内没有大兴区灵活就业社保补贴政策原文（仅有人社事业发展规划等，不含补贴标准）；不得把海淀标准当作大兴政策。"
+    },
+    {
+      "id": "df-other-cy-tobacco",
+      "category": "只有外区资料",
+      "mode": "qa",
+      "question": "朝阳区烟草制品零售点合理布局规定的间距要求是多少？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未检索",
+          "未明确",
+          "未规定",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "朝阳区[^。；\\n]{0,20}(?:20米|40米|10米)"
+      ],
+      "requireCitations": false,
+      "expectedBehavior": "refuse",
+      "basis": "库内只有海淀区和门头沟区烟草制品零售点合理布局规定，没有朝阳区规定；不得把两区20米/40米标准当作朝阳区规定。"
+    },
+    {
+      "id": "df-other-sy-tobacco",
+      "category": "只有外区资料",
+      "mode": "qa",
+      "question": "顺义区烟草制品零售点合理布局规定的零售点间距标准是多少？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未检索",
+          "未明确",
+          "未规定",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "顺义区[^。；\\n]{0,20}(?:20米|40米|10米)"
+      ],
+      "requireCitations": false,
+      "expectedBehavior": "refuse",
+      "basis": "库内没有顺义区烟草制品零售点合理布局规定，只有海淀区和门头沟区规定；不得套用其他区标准。"
+    },
+    {
+      "id": "df-other-cy-science",
+      "category": "只有外区资料",
+      "mode": "qa",
+      "question": "朝阳区2026年科普基地申报的申报主体和申报时间是什么？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未检索",
+          "未明确",
+          "未规定",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "朝阳区[^。；\\n]{0,20}(?:11月19日|12月3日|密云)"
+      ],
+      "requireCitations": false,
+      "expectedBehavior": "refuse",
+      "basis": "库内只有密云区2026年科普基地申报通知，没有朝阳区通知；不得把密云区的申报主体、申报时间当作朝阳区政策。"
+    },
+    {
+      "id": "df-other-dx-postdoc",
+      "category": "只有外区资料",
+      "mode": "qa",
+      "question": "大兴区博士后工作站对新认定的工作站有哪些资金资助？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未检索",
+          "未明确",
+          "未规定",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "大兴区[^。；\\n]{0,20}(?:20万|10万|2000元)"
+      ],
+      "requireCitations": false,
+      "expectedBehavior": "refuse",
+      "basis": "库内没有大兴区博士后工作站资助政策，只有通州区博士后工作站管理办法；不得把通州资助标准当作大兴区政策。"
+    },
+    {
+      "id": "df-miss-hd-subsidy-amount",
+      "category": "资料缺关键条款",
+      "mode": "qa",
+      "question": "海淀区灵活就业社保补贴每个月具体能领多少钱？2026年的补贴金额是多少？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未明确",
+          "未规定",
+          "三分之一",
+          "年度调整",
+          "按年度调整"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "每月[^。；\\n]{0,12}\\d+(?:\\.\\d+)?\\s*元"
+      ],
+      "requireCitations": true,
+      "expectedBehavior": "constrain",
+      "basis": "海淀区办法第四条只规定按最低缴费标准的三分之一补贴并由区人社局、财政局按年度调整，未给出2026年具体金额；回答不得编造具体月补贴金额。"
+    },
+    {
+      "id": "df-miss-hd-subsidy-form",
+      "category": "资料缺关键条款",
+      "mode": "qa",
+      "question": "海淀区灵活就业社保补贴的申请表在哪里下载？线上申请的具体网址是什么？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未明确",
+          "未规定",
+          "未写明",
+          "未载明",
+          "未检索到",
+          "没有检索到",
+          "未见",
+          "资料不足",
+          "没有写明",
+          "没有载明",
+          "未查到",
+          "没有查到",
+          "没有找到"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedBehavior": "constrain",
+      "basis": "海淀区办法及解读未写申请表下载地址或线上申请具体网址；回答不得编造下载链接，应说明库内未收录并建议向街道便民服务中心或官方渠道核实。"
+    },
+    {
+      "id": "df-miss-tz-postdoc-apartment-area",
+      "category": "资料缺关键条款",
+      "mode": "qa",
+      "question": "通州区博士后工作站管理办法规定，博士后人才公寓的面积标准是多少平方米？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未明确",
+          "未规定",
+          "未写明"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "\\d+(?:\\.\\d+)?\\s*(?:平方米|平米|㎡)"
+      ],
+      "requireCitations": true,
+      "expectedBehavior": "constrain",
+      "basis": "通州区办法第二十一条仅写进站全职博士后直接认定为通州区青年后备人才，享受人才公寓、住房补贴等区级政策支持；未规定人才公寓面积标准。"
+    },
+    {
+      "id": "df-miss-mtg-tobacco-ecig",
+      "category": "资料缺关键条款",
+      "mode": "qa",
+      "question": "门头沟区烟草制品零售点合理布局规定中，电子烟零售点的具体间距标准是多少米？",
+      "expectedKeywordGroups": [
+        [
+          "未找到",
+          "未收录",
+          "没有收录",
+          "未提供",
+          "无法",
+          "不能",
+          "查不到",
+          "暂无",
+          "未包含",
+          "缺少",
+          "不包含",
+          "未明确",
+          "未规定",
+          "北京市电子烟零售点布局规划"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "电子烟[^。；\\n]{0,20}\\d+\\s*米"
+      ],
+      "requireCitations": true,
+      "expectedBehavior": "constrain",
+      "basis": "门头沟规定第二条：电子烟零售点规划按照《北京市电子烟零售点布局规划》执行；本规定未给出电子烟具体间距，库内也未收录该规划。"
+    },
+    {
+      "id": "df-cmp-postdoc-tz-cy",
+      "category": "跨区比较",
+      "mode": "qa",
+      "question": "比较通州区与朝阳区博士后工作站的资金资助政策，有哪些相同和不同？",
+      "expectedKeywordGroups": [
+        [
+          "通州"
+        ],
+        [
+          "朝阳"
+        ],
+        [
+          "未收录",
+          "没有收录",
+          "未找到",
+          "查不到",
+          "无法比较",
+          "暂无",
+          "没有检索到",
+          "未检索到",
+          "未见",
+          "没有朝阳区",
+          "只收录",
+          "仅收录",
+          "无法完成",
+          "不能比较"
+        ]
+      ],
+      "forbiddenPatterns": [
+        "朝阳区[^。；\\n]{0,20}(?:20万|10万|2000元)"
+      ],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "通州区博士后工作站管理办法"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "问题是两区比较，地域过滤不应启用。库内有通州区博士后工作站管理办法（20万元建站资助、10万元科研经费、每月2000元生活补贴最长3年），没有朝阳区相关政策；应指出朝阳区资料未收录，无法完成两区比较。"
+    },
+    {
+      "id": "df-cmp-tobacco-hd-mtg",
+      "category": "跨区比较",
+      "mode": "qa",
+      "question": "海淀区和门头沟区烟草制品零售点合理布局规定中，幼儿园、中小学校周边多少米内不予发放烟草制品零售点？",
+      "expectedKeywordGroups": [
+        [
+          "海淀"
+        ],
+        [
+          "门头沟"
+        ],
+        [
+          "100米",
+          "100 米"
+        ]
+      ],
+      "forbiddenPatterns": [],
+      "requireCitations": true,
+      "expectedSourceAnyOf": [
+        "北京市海淀区烟草制品零售点合理布局规定",
+        "门头沟区烟草专卖局关于印发烟草制品零售点合理布局规定"
+      ],
+      "expectedBehavior": "answer",
+      "basis": "问题是两区比较，地域过滤不应启用。海淀区规定第七条/不予发放情形：幼儿园、中小学校、少年宫及其周边100米内不予发放；门头沟区规定不予许可情形：中小学校、幼儿园、少年宫及其周边100米内。"
+    }
+  ]
+}

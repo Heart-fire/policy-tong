@@ -64,3 +64,6 @@ AGENTS.md
 # 内部验证与运维文件不进入开源仓库
 verification/
 ops/
+
+### 文档指南不进入仓库（本地保留供构建）
+frontend/user/public/docs-guide/

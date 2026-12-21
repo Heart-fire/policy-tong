@@ -92,6 +92,45 @@ class PolicyMainFlowTest {
         assertTrue(result.getLast().data().toString().contains("未找到足够依据"));
     }
 
+    @Test void fastAnswerDoesNotGenerateWhenOnlyPriorDistrictEvidenceWasRetrieved() {
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(
+                new Document("海淀区的补贴标准", Map.of("region", "海淀区"))));
+        var model = new RecordingModel("不应生成");
+        var memory = MessageWindowChatMemory.builder().build();
+        memory.add("switch-district", new org.springframework.ai.chat.messages.UserMessage("海淀区补贴有多少？"));
+        var app = new PolicyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
+
+        var result = app.streamAnswer("通州区补贴有多少？", "switch-district", model).collectList().block();
+
+        assertEquals(List.of(), result.getFirst().data());
+        assertTrue(result.getLast().data().toString().contains("未找到足够依据"));
+        assertEquals(0, model.calls.get());
+    }
+
+    @Test void researchFollowUpCannotChangeWhichDistrictEvidenceIsEligible() {
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(store.similaritySearch(any(SearchRequest.class)))
+                .thenReturn(List.of(new Document("市级办事流程", Map.of("region", "北京市"))))
+                .thenReturn(List.of(new Document("海淀区每月补贴金额", Map.of("region", "海淀区"))));
+        var model = new RecordingModel("市级流程可供查阅 [E1]",
+                "{\"action\":\"search\",\"query\":\"海淀区每月补贴金额\"}");
+        var memory = MessageWindowChatMemory.builder().build();
+        var app = new PolicyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
+
+        var events = app.streamAnalysis("通州区补贴有多少？", "research-district", model, memory)
+                .collectList().block();
+
+        verify(store, times(2)).similaritySearch(any(SearchRequest.class));
+        assertEquals(1, model.streamed.get());
+        var sources = (List<?>) events.stream().filter(event -> "sources".equals(event.event())).findFirst().orElseThrow().data();
+        assertEquals(1, sources.size());
+        assertEquals("市级办事流程", ((Map<?, ?>) sources.getFirst()).get("text"));
+        assertTrue(model.prompt.get().getInstructions().stream().noneMatch(m -> m.getText().contains("海淀区每月补贴金额")));
+    }
+
     @Test void followUpRetrievalUsesPriorUserFactsButConversationKeepsTheOriginalQuestion() {
         VectorStore store = mock(VectorStore.class); QueryRewriter rewriter = mock(QueryRewriter.class);
         when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(new Document("第二条 申请对象及条件")));

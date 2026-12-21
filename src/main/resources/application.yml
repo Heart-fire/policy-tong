@@ -6,8 +6,8 @@ spring:
     active: local
   servlet:
     multipart:
-      max-file-size: 2MB
-      max-request-size: 3MB
+      max-file-size: 20MB
+      max-request-size: 25MB
   ai:
     dashscope:
       embedding:
@@ -108,6 +108,12 @@ policy:
       dimensions: ${POLICY_EMBEDDING_DIMENSIONS:1024}
     import:
       enabled: false
+  upload:
+    worker:
+      enabled: ${POLICY_UPLOAD_WORKER_ENABLED:true}
+      interval-ms: ${POLICY_UPLOAD_WORKER_INTERVAL_MS:3000}
+      initial-delay-ms: ${POLICY_UPLOAD_WORKER_INITIAL_DELAY_MS:3000}
+      lease-seconds: ${POLICY_UPLOAD_WORKER_LEASE_SECONDS:300}
   attachments:
     worker:
       enabled: ${POLICY_ATTACHMENT_WORKER_ENABLED:false}

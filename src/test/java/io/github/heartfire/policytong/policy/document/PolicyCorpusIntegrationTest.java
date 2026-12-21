@@ -53,7 +53,7 @@ class PolicyCorpusIntegrationTest {
 
     @BeforeEach void clearDedicatedSchemaData() throws Exception {
         try (var connection = connections.open(); var statement = connection.createStatement()) {
-            statement.execute("TRUNCATE policy_corpus.t_policy_attachment,policy_corpus.t_document_index,policy_corpus.t_policy_embedding,policy_corpus.t_policy_chunk,"
+            statement.execute("TRUNCATE policy_corpus.t_kb_document_task,policy_corpus.t_policy_chunk_revision,policy_corpus.t_policy_attachment,policy_corpus.t_document_index,policy_corpus.t_policy_embedding,policy_corpus.t_policy_chunk,"
                     + "policy_corpus.t_source_capture,policy_corpus.t_policy_version,policy_corpus.t_policy_document,policy_corpus.t_policy_metadata_snapshot,policy_corpus.t_embedding_profile");
         }
     }
