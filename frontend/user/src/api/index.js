@@ -231,6 +231,16 @@ export const uploadKnowledgeDocument = (id, file, title) => {
     })
     .then((r) => r.data)
 }
+export const getEvaluationDatasets = () =>
+  request.get('/ai/evaluation/datasets').then((r) => r.data)
+export const listEvaluations = (kbId) =>
+  request.get(`/ai/kbs/${encodeURIComponent(kbId)}/evaluations`).then((r) => r.data)
+export const startEvaluation = (kbId, payload) =>
+  request.post(`/ai/kbs/${encodeURIComponent(kbId)}/evaluations`, payload, { headers: csrfHeaders, timeout: 30000 }).then((r) => r.data)
+export const getEvaluation = (kbId, runId) =>
+  request.get(`/ai/kbs/${encodeURIComponent(kbId)}/evaluations/${encodeURIComponent(runId)}`).then((r) => r.data)
+export const getKbMetrics = (kbId, limit = 30) =>
+  request.get(`/ai/kbs/${encodeURIComponent(kbId)}/metrics`, { params: { limit } }).then((r) => r.data)
 export const getKnowledgeDocument = (kbId, documentId) =>
   request.get(`/ai/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}`).then((r) => r.data)
 export const listDocumentChunks = (kbId, documentId, params = {}) =>
@@ -394,6 +404,11 @@ export default {
   deleteKnowledgeBase,
   listKnowledgeBaseDocuments,
   uploadKnowledgeDocument,
+  getEvaluationDatasets,
+  listEvaluations,
+  startEvaluation,
+  getEvaluation,
+  getKbMetrics,
   getKnowledgeDocument,
   listDocumentChunks,
   updateDocumentChunk,

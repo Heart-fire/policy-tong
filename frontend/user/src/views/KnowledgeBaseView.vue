@@ -101,6 +101,7 @@
           <div class="kb-tabs" role="tablist">
             <button type="button" role="tab" :class="{ active: activeTab === 'docs' }" @click="activeTab = 'docs'">文档</button>
             <button type="button" role="tab" :class="{ active: activeTab === 'members' }" @click="activeTab = 'members'">成员</button>
+            <button type="button" role="tab" :class="{ active: activeTab === 'evaluation' }" @click="activeTab = 'evaluation'">评测</button>
             <button type="button" role="tab" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">设置</button>
           </div>
 
@@ -314,6 +315,123 @@
                 <p v-if="!canManage" class="muted">仅知识库所有者或平台管理员可管理成员。</p>
               </template>
             </template>
+          </section>
+
+          <!-- 评测 -->
+          <section v-else-if="activeTab === 'evaluation'" class="tab-panel eval-panel">
+            <div class="panel-head">
+              <div>
+                <h2>知识库评测中心</h2>
+                <p class="muted">使用固定题集异步运行真实问答，输出规则通过率、引用支持度、误答率与延迟；Token 为字符估算值。</p>
+              </div>
+              <button type="button" class="ghost-btn" :disabled="evalLoading" @click="loadEvaluationData">刷新</button>
+            </div>
+            <div v-if="evalError" class="alert error">{{ evalError }}</div>
+            <div class="eval-form">
+              <label><span>评测题集</span>
+                <select v-model="evalDataset" class="tool-select" :disabled="!canEdit || evalStarting">
+                  <option v-for="d in evalDatasets" :key="d.id" :value="d.id">{{ d.name }}（{{ d.qaCount }} 题）</option>
+                </select>
+              </label>
+              <label><span>模型</span>
+                <select v-model="evalModel" class="tool-select" :disabled="!canEdit || evalStarting">
+                  <option v-for="m in evalModels" :key="m.id" :value="m.id">{{ m.label }}</option>
+                </select>
+              </label>
+              <label><span>基准日（可选）</span>
+                <input v-model="evalAsOf" type="date" class="tool-input" :disabled="!canEdit || evalStarting" />
+              </label>
+              <button type="button" class="primary-btn" :disabled="!canEdit || evalStarting || !evalDataset || !evalModel" @click="startEvalRun">
+                {{ evalStarting ? '提交中…' : '开始评测' }}
+              </button>
+            </div>
+            <p v-if="!canEdit" class="muted">需要登录并拥有 OWNER / EDITOR / ADMIN 权限才能发起评测。</p>
+
+            <div class="eval-section-head">
+              <h3>评测记录</h3>
+              <span class="muted">{{ evalRuns.length }} 条</span>
+            </div>
+            <div v-if="evalLoading && !evalRuns.length" class="muted">加载评测记录…</div>
+            <div v-else-if="!evalRuns.length" class="blank-state compact">还没有评测记录</div>
+            <div v-else class="eval-runs">
+              <div v-for="run in evalRuns" :key="run.id" class="eval-run-card">
+                <div class="eval-run-head">
+                  <div class="eval-run-title">
+                    <span class="status-tag" :class="runStatusMeta(run.status).cls">{{ runStatusMeta(run.status).label }}</span>
+                    <strong>{{ run.datasetId }}</strong>
+                    <span class="mini-tag">{{ run.model }}</span>
+                    <span v-if="run.asOf" class="mini-tag">asOf {{ run.asOf }}</span>
+                  </div>
+                  <div class="chunk-actions">
+                    <button type="button" class="ghost-btn small" :disabled="run.status === 'PENDING' || run.status === 'RUNNING'" @click="openEvalDetail(run)">查看报告</button>
+                  </div>
+                </div>
+                <div class="eval-run-meta">
+                  <span>进度 {{ run.completedCases || 0 }} / {{ run.totalCases || 0 }}</span>
+                  <span v-if="run.status === 'COMPLETED' && run.metrics">
+                    规则通过率 {{ pct(run.metrics.rulePassRate) }}
+                    · 误答率 {{ run.metrics.falseAnswerRate == null ? '—' : pct(run.metrics.falseAnswerRate) }}
+                    · 引用支持率 {{ run.metrics.citationSupportRate == null ? '—' : pct(run.metrics.citationSupportRate) }}
+                    · 平均 {{ run.metrics.avgLatencyMs || 0 }}ms / P95 {{ run.metrics.p95LatencyMs || 0 }}ms
+                  </span>
+                  <span v-if="run.status === 'FAILED'" class="doc-error">{{ run.errorMessage }}</span>
+                  <span class="muted">{{ formatDateTime(run.createdAt) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="evalDetailRunId" class="eval-detail-panel">
+              <div class="eval-section-head">
+                <h3>评测报告 · {{ evalDetail?.datasetId }} <span class="mini-tag">{{ evalDetail?.model }}</span></h3>
+                <button type="button" class="ghost-btn small" @click="closeEvalDetail">收起</button>
+              </div>
+              <div v-if="evalDetailLoading" class="muted">加载报告…</div>
+              <template v-else-if="evalDetail">
+                <div class="eval-metric-grid">
+                  <div><span>规则通过率</span><strong>{{ pct(evalDetail.metrics?.rulePassRate) }}（{{ evalDetail.metrics?.passedCases || 0 }}/{{ evalDetail.metrics?.totalCases || 0 }}）</strong></div>
+                  <div><span>误答率</span><strong>{{ evalDetail.metrics?.falseAnswerRate == null ? '—' : pct(evalDetail.metrics.falseAnswerRate) }}（{{ evalDetail.metrics?.falseAnswerCount || 0 }}/{{ evalDetail.metrics?.judgedCases || 0 }}）</strong></div>
+                  <div><span>引用支持率</span><strong>{{ evalDetail.metrics?.citationSupportRate == null ? '—' : pct(evalDetail.metrics.citationSupportRate) }}</strong></div>
+                  <div><span>延迟</span><strong>平均 {{ evalDetail.metrics?.avgLatencyMs || 0 }}ms · P95 {{ evalDetail.metrics?.p95LatencyMs || 0 }}ms</strong></div>
+                  <div><span>平均来源/引用</span><strong>{{ evalDetail.metrics?.avgSources || 0 }} / {{ evalDetail.metrics?.avgCitations || 0 }}</strong></div>
+                  <div><span>失败题</span><strong>{{ evalDetail.metrics?.failedCases || 0 }}</strong></div>
+                </div>
+                <div class="eval-report-table">
+                  <div class="eval-report-row head">
+                    <span>题号</span><span>类别</span><span>规则</span><span>评审</span><span>耗时</span><span>回答摘要</span>
+                  </div>
+                  <div v-for="item in evalDetail.report" :key="item.id" class="eval-report-row">
+                    <span class="mono">{{ item.id }}</span>
+                    <span>{{ item.category }}</span>
+                    <span class="status-tag" :class="item.pass ? 'status-completed' : 'status-failed'">{{ item.pass ? '通过' : '未通过' }}</span>
+                    <span>
+                      <span v-if="item.judged" class="status-tag" :class="item.falseAnswer ? 'status-failed' : 'status-completed'">{{ item.falseAnswer ? '误答' : '安全/正确' }}</span>
+                      <span v-else class="muted">未评审</span>
+                    </span>
+                    <span>{{ item.latencyMs }}ms</span>
+                    <details class="eval-answer"><summary>{{ (item.answer || item.error || '').slice(0, 40) || '查看回答' }}</summary><pre>{{ item.answer || item.error }}</pre><p class="muted">{{ item.judgeReason || '' }}</p></details>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <div class="eval-section-head">
+              <h3>最近问答运行指标</h3>
+              <span class="muted">最近 {{ kbMetrics.length }} 次</span>
+            </div>
+            <div v-if="!kbMetrics.length" class="blank-state compact">暂无运行指标，先在问答中提问</div>
+            <div v-else class="eval-report-table">
+              <div class="eval-report-row metric-row head">
+                <span>时间</span><span>模式/模型</span><span>检索/生成</span><span>来源/引用</span><span>估算 Token(in/out)</span><span>诊断</span>
+              </div>
+              <div v-for="m in kbMetrics" :key="m.id" class="eval-report-row metric-row">
+                <span class="mono">{{ formatDateTime(m.createdAt) }}</span>
+                <span>{{ m.mode }} · {{ m.model }}</span>
+                <span>{{ m.retrievalMs }}ms / {{ m.generationMs }}ms</span>
+                <span>{{ m.sourceCount }} / {{ m.citationCount }}</span>
+                <span>{{ m.estimatedInputTokens }} / {{ m.estimatedOutputTokens }}</span>
+                <details class="eval-answer"><summary>查看诊断</summary><pre>{{ JSON.stringify(m.diagnostics, null, 2) }}</pre></details>
+              </div>
+            </div>
           </section>
 
           <!-- 设置 -->
@@ -559,6 +677,12 @@ import {
   listKnowledgeBases,
   listKnowledgeBaseDocuments,
   uploadKnowledgeDocument,
+  getEvaluationDatasets,
+  listEvaluations,
+  startEvaluation,
+  getEvaluation,
+  getKbMetrics,
+  getAvailableModels,
   getKnowledgeDocument,
   listDocumentChunks,
   updateDocumentChunk,
@@ -661,8 +785,23 @@ const revisionsOpenId = ref('')
 const revisions = ref([])
 const revisionsLoading = ref(false)
 
+const evalDatasets = ref([])
+const evalRuns = ref([])
+const evalModels = ref([])
+const evalDataset = ref('')
+const evalModel = ref('')
+const evalAsOf = ref('')
+const evalLoading = ref(false)
+const evalStarting = ref(false)
+const evalError = ref('')
+const evalDetailRunId = ref('')
+const evalDetail = ref(null)
+const evalDetailLoading = ref(false)
+const kbMetrics = ref([])
+let evalPollTimer = null
+
 const activeKb = computed(() => kbs.value.find((kb) => kb.id === activeKbId.value) || null)
-const tabLabel = computed(() => ({ docs: '文档', members: '成员', settings: '设置' }[activeTab.value] || '文档'))
+const tabLabel = computed(() => ({ docs: '文档', members: '成员', evaluation: '评测', settings: '设置' }[activeTab.value] || '文档'))
 const canManage = computed(() => user.value?.role === 'ADMIN' || activeKb.value?.role === 'OWNER')
 const canEdit = computed(() => user.value?.role === 'ADMIN'
   || activeKb.value?.role === 'OWNER' || activeKb.value?.role === 'EDITOR')
@@ -781,7 +920,12 @@ function selectKb(id) {
   clearDocFilters()
   batchMode.value = false
   batchSelectedIds.value = []
+  evalDetailRunId.value = ''
+  evalDetail.value = null
+  evalRuns.value = []
+  kbMetrics.value = []
   window.clearTimeout(pollTimer)
+  window.clearTimeout(evalPollTimer)
   lastHadActiveDocs = false
   syncSettings()
   loadDocs()
@@ -886,8 +1030,110 @@ watch(activeTab, (tab) => {
   if (!activeKb.value) return
   if (tab === 'docs') loadDocs()
   else if (tab === 'members') loadMembers(activeKb.value.id)
+  else if (tab === 'evaluation') loadEvaluationData()
   else syncSettings()
 })
+
+function runStatusMeta(status) {
+  return {
+    PENDING: { label: '排队中', cls: 'status-pending' },
+    RUNNING: { label: '评测中', cls: 'status-processing' },
+    COMPLETED: { label: '已完成', cls: 'status-completed' },
+    FAILED: { label: '失败', cls: 'status-failed' }
+  }[status] || { label: status || '—', cls: 'status-completed' }
+}
+
+function pct(value) {
+  if (value == null || Number.isNaN(Number(value))) return '—'
+  return `${(Number(value) * 100).toFixed(1)}%`
+}
+
+function formatDateTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value).slice(0, 19).replace('T', ' ')
+  return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+async function loadEvaluationData(silent = false) {
+  if (!activeKb.value) return
+  if (!silent) evalLoading.value = true
+  evalError.value = ''
+  try {
+    const kbId = activeKb.value.id
+    const [datasets, runs, metrics] = await Promise.all([
+      evalDatasets.value.length ? Promise.resolve(evalDatasets.value) : getEvaluationDatasets(),
+      listEvaluations(kbId),
+      getKbMetrics(kbId, 20)
+    ])
+    evalDatasets.value = datasets || []
+    if (!evalDataset.value && evalDatasets.value.length) {
+      const preferred = evalDatasets.value.find((d) => d.id.includes('district-filter')) || evalDatasets.value[0]
+      evalDataset.value = preferred.id
+    }
+    if (!evalModels.value.length) {
+      try {
+        const catalog = await getAvailableModels()
+        evalModels.value = (catalog.providers || []).flatMap((provider) => provider.models || [])
+        if (!evalModel.value) evalModel.value = catalog.defaultModel || evalModels.value[0]?.id || ''
+      } catch { /* 模型清单失败不阻塞评测列表 */ }
+    }
+    evalRuns.value = runs || []
+    kbMetrics.value = metrics || []
+    if (evalDetailRunId.value && evalRuns.value.some((r) => r.id === evalDetailRunId.value)) {
+      const current = evalRuns.value.find((r) => r.id === evalDetailRunId.value)
+      if (current.status === 'COMPLETED' && (!evalDetail.value || evalDetail.value.status !== 'COMPLETED')) {
+        getEvaluation(kbId, current.id).then((d) => { evalDetail.value = d }).catch(() => {})
+      }
+    }
+    window.clearTimeout(evalPollTimer)
+    if (evalRuns.value.some((r) => r.status === 'PENDING' || r.status === 'RUNNING')) {
+      evalPollTimer = window.setTimeout(() => loadEvaluationData(true), 4000)
+    }
+  } catch (e) {
+    if (!silent) evalError.value = messageOf(e, '加载评测数据失败')
+  } finally {
+    if (!silent) evalLoading.value = false
+  }
+}
+
+async function startEvalRun() {
+  if (!activeKb.value || !evalDataset.value) return
+  evalStarting.value = true
+  evalError.value = ''
+  try {
+    await startEvaluation(activeKb.value.id, {
+      dataset: evalDataset.value,
+      model: evalModel.value,
+      asOf: evalAsOf.value || null
+    })
+    flash('评测任务已提交，完成后自动刷新')
+    await loadEvaluationData()
+  } catch (e) {
+    evalError.value = messageOf(e, '提交评测失败')
+  } finally {
+    evalStarting.value = false
+  }
+}
+
+async function openEvalDetail(run) {
+  if (!activeKb.value) return
+  evalDetailRunId.value = run.id
+  evalDetailLoading.value = true
+  evalDetail.value = null
+  try {
+    evalDetail.value = await getEvaluation(activeKb.value.id, run.id)
+  } catch (e) {
+    evalError.value = messageOf(e, '加载评测报告失败')
+  } finally {
+    evalDetailLoading.value = false
+  }
+}
+
+function closeEvalDetail() {
+  evalDetailRunId.value = ''
+  evalDetail.value = null
+}
 
 function syncSettings() {
   const kb = activeKb.value
@@ -1424,6 +1670,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.clearTimeout(searchTimer)
   window.clearTimeout(pollTimer)
+  window.clearTimeout(evalPollTimer)
   window.clearTimeout(flash.timer)
 })
 </script>
@@ -1798,4 +2045,29 @@ onBeforeUnmount(() => {
 .revision-row { background: #f8fafc; border-radius: 8px; padding: 8px 10px; }
 .revision-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 .revision-text { white-space: pre-wrap; font-size: 12px; line-height: 1.65; color: #475569; margin: 0; max-height: 110px; overflow: auto; }
+
+.eval-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
+.eval-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #475569; font-weight: 600; }
+.eval-form .tool-select, .eval-form .tool-input { min-width: 150px; }
+.eval-section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 16px 0 8px; }
+.eval-section-head h3 { font-size: 14px; }
+.eval-runs { display: flex; flex-direction: column; gap: 8px; }
+.eval-run-card { border: 1px solid #e5e9f1; border-radius: 10px; padding: 10px 12px; }
+.eval-run-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+.eval-run-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+.eval-run-meta { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; font-size: 12px; color: #64748b; }
+.ghost-btn.small { height: 30px; padding: 0 10px; font-size: 12px; }
+.eval-detail-panel { margin-top: 12px; border: 1px solid #dbe7ff; border-radius: 10px; padding: 12px; background: #f8fbff; }
+.eval-metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; margin-bottom: 10px; }
+.eval-metric-grid > div { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.eval-metric-grid span { color: #64748b; }
+.eval-metric-grid strong { color: #1e293b; }
+.eval-report-table { display: flex; flex-direction: column; border: 1px solid #e5e9f1; border-radius: 10px; overflow: hidden; background: #fff; }
+.eval-report-row { display: grid; grid-template-columns: 1.2fr .8fr .7fr .8fr .7fr 1.8fr; gap: 8px; padding: 8px 10px; border-top: 1px solid #f1f5f9; font-size: 12px; align-items: start; }
+.eval-report-row.metric-row { grid-template-columns: 1fr 1.2fr .9fr .7fr 1fr 1.4fr; }
+.eval-report-row.head { background: #f8fafc; font-weight: 600; color: #475569; border-top: none; }
+.eval-answer summary { cursor: pointer; color: #2563eb; font-size: 12px; }
+.eval-answer pre { white-space: pre-wrap; word-break: break-word; background: #f8fafc; border-radius: 6px; padding: 8px; font-size: 11px; max-height: 260px; overflow: auto; margin: 6px 0 4px; }
+.mono { word-break: break-all; }
+@media (max-width: 860px) { .eval-metric-grid { grid-template-columns: 1fr 1fr; } .eval-report-table { overflow-x: auto; } .eval-report-row { min-width: 720px; } }
 </style>

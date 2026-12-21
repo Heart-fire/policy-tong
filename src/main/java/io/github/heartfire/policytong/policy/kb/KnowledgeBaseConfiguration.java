@@ -48,6 +48,11 @@ public class KnowledgeBaseConfiguration {
     }
 
     @Bean
+    QaMetricsRepository qaMetricsRepository(DataSource dataSource) {
+        return new QaMetricsRepository(dataSource::getConnection);
+    }
+
+    @Bean
     ChunkManagementService chunkManagementService(
             KbAccessService access,
             DocumentChunkRepository chunks,

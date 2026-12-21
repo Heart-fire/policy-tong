@@ -80,7 +80,14 @@ public class PolicyApp {
 
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
                                           ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope) {
-        return streamWithEvidence(question, conversationId, model, memory, options, ANSWER_SKILL, false, asOf, scope);
+        return streamAnswer(question, conversationId, model, memory, options, asOf, scope, null);
+    }
+
+    /** 带检索诊断回调的快速回答；诊断回调在检索完成后触发，不改变 SSE 事件序列。 */
+    public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
+                                          ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
+                                          java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
+        return streamWithEvidence(question, conversationId, model, memory, options, ANSWER_SKILL, false, asOf, scope, diagnosticsListener);
     }
 
     /** 深度分析：按证据缺口在已发布知识库内继续查证。 */
@@ -100,7 +107,13 @@ public class PolicyApp {
 
     public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
                                             ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope) {
-        return streamWithEvidence(question, conversationId, model, memory, options, ANALYSIS_SKILL, true, asOf, scope);
+        return streamAnalysis(question, conversationId, model, memory, options, asOf, scope, null);
+    }
+
+    public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
+                                            ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
+                                            java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
+        return streamWithEvidence(question, conversationId, model, memory, options, ANALYSIS_SKILL, true, asOf, scope, diagnosticsListener);
     }
 
     /** 公文写作：按公文写作 Skill 起草，不强制要求知识库命中证据。 */
@@ -135,7 +148,8 @@ public class PolicyApp {
 
     private Flux<StreamEvent> streamWithEvidence(String question, String conversationId, ChatModel model,
                                                  ChatMemory memory, ChatOptions options, String skill,
-                                                 boolean research, LocalDate asOf, KbScope scope) {
+                                                 boolean research, LocalDate asOf, KbScope scope,
+                                                 java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         // 重写与检索在工作线程执行。
         return Flux.defer(() -> {
@@ -150,14 +164,17 @@ public class PolicyApp {
             }
             LocalDate requestDate = asOf == null ? todayDate() : asOf;
             if (!research) {
-                return answerWithEvidence(question, conversationId, model, memory, options, skill,
-                        evidenceService.retrieveInScope(retrievalInput, requestDate, question, scope));
+                var bundle = evidenceService.retrieveInScope(retrievalInput, requestDate, question, scope);
+                if (diagnosticsListener != null) diagnosticsListener.accept(bundle.diagnostics());
+                return answerWithEvidence(question, conversationId, model, memory, options, skill, bundle);
             }
             return researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
-                        case PolicyResearchService.Result result -> answerWithEvidence(
-                                question, conversationId, model, memory, options, skill, result.bundle());
+                        case PolicyResearchService.Result result -> {
+                            if (diagnosticsListener != null) diagnosticsListener.accept(result.bundle().diagnostics());
+                            yield answerWithEvidence(question, conversationId, model, memory, options, skill, result.bundle());
+                        }
                     });
         });
     }

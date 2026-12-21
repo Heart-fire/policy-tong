@@ -39,18 +39,29 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
     }
 
     @Override public List<Document> hybridSearch(String originalQuestion, SearchRequest request, KbScope scope) {
+        return hybridSearchDetailed(originalQuestion, request, scope).documents();
+    }
+
+    @Override public HybridResult hybridSearchDetailed(String originalQuestion, SearchRequest request, KbScope scope) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
+        var diagnostics = new java.util.LinkedHashMap<String, Object>();
+        long t0 = System.nanoTime();
         List<Document> semantic = similaritySearch(request, scope);
+        long vectorMs = (System.nanoTime() - t0) / 1_000_000;
         try {
             // 查询改写可能波动：同时保留原始问题的语义召回，避免改写差异导致关键条款时有时无。
+            long tOriginal = System.nanoTime();
             List<Document> originalSemantic = List.of();
             if (originalQuestion != null && !originalQuestion.isBlank()
                     && (request.getQuery() == null || !request.getQuery().strip().equals(originalQuestion.strip()))) {
                 originalSemantic = repository.search(profile, encoder.apply(originalQuestion),
                         request.getTopK(), request.getSimilarityThreshold(), scope);
             }
+            long originalVectorMs = (System.nanoTime() - tOriginal) / 1_000_000;
+            long tKeyword = System.nanoTime();
             List<Document> keyword = repository.searchKeywords(profile, keywords(originalQuestion),
                     Math.max(request.getTopK(), 20), scope);
+            long keywordMs = (System.nanoTime() - tKeyword) / 1_000_000;
             var merged = new java.util.LinkedHashMap<String, Document>();
             var scores = new java.util.HashMap<String, Double>();
             for (List<Document> channel : List.of(semantic, originalSemantic, keyword)) {
@@ -64,10 +75,27 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
                     .sorted(java.util.Comparator.<Document>comparingDouble(document -> scores.get(document.getId())).reversed()
                             .thenComparing(Document::getId))
                     .limit(request.getTopK()).toList();
+            long tExpand = System.nanoTime();
             // 条件、材料等条款可能跨段，保留各段原始片段编号；文号/印发等文件级信息在版头版记，补充命中版本的边界片段。
             // 资金/补贴/条件等问题补充命中条款的相邻条款，避免相邻的金额标准段落漏召回。
-            return repository.expandSections(profile, ranked, 60,
+            List<Document> expanded = repository.expandSections(profile, ranked, 60,
                     asksDocumentBoundary(originalQuestion), asksNeighborClauses(originalQuestion));
+            long expandMs = (System.nanoTime() - tExpand) / 1_000_000;
+            diagnostics.put("scopeKbCount", scope.kbIds().size());
+            diagnostics.put("vectorMs", vectorMs);
+            diagnostics.put("vectorCount", semantic.size());
+            diagnostics.put("originalVectorCount", originalSemantic.size());
+            diagnostics.put("originalVectorMs", originalVectorMs);
+            diagnostics.put("keywordMs", keywordMs);
+            diagnostics.put("keywordCount", keyword.size());
+            diagnostics.put("mergedCount", merged.size());
+            diagnostics.put("rankedCount", ranked.size());
+            diagnostics.put("expandMs", expandMs);
+            diagnostics.put("expandedCount", expanded.size());
+            diagnostics.put("boundaryRequested", asksDocumentBoundary(originalQuestion));
+            diagnostics.put("neighborRequested", asksNeighborClauses(originalQuestion));
+            diagnostics.put("rerank", "disabled");
+            return new HybridResult(expanded, diagnostics);
         } catch (SQLException e) {
             throw new IllegalStateException("政策混合检索失败", e);
         }

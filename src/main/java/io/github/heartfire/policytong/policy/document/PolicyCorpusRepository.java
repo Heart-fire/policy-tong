@@ -44,7 +44,8 @@ public final class PolicyCorpusRepository {
             "/db/policy-corpus/V005__chunk_context.sql",
             "/db/policy-corpus/V006__knowledge_base.sql",
             "/db/policy-corpus/V007__document_upload_tasks.sql",
-            "/db/policy-corpus/V008__chunk_management.sql"
+            "/db/policy-corpus/V008__chunk_management.sql",
+            "/db/policy-corpus/V009__observability_and_evaluation.sql"
     };
 
     /** 版本级元数据，来源于采集清单（v2）或附件继承；缺失字段为空的默认值，效力类别默认 UNKNOWN。 */
