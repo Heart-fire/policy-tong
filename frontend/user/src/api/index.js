@@ -62,10 +62,29 @@ export const getPersistentChatId = () => {
   return chatId
 }
 
+// 问答使用的知识库范围：未选择时不传 kbIds，由后端默认检索公开政策库
+const SELECTED_KB_STORAGE_KEY = 'policy_selected_kb_ids'
+export const getSelectedKbIds = () => {
+  try {
+    const value = JSON.parse(localStorage.getItem(SELECTED_KB_STORAGE_KEY) || '[]')
+    return Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id) : []
+  } catch {
+    return []
+  }
+}
+export const setSelectedKbIds = (ids) => {
+  const clean = Array.isArray(ids) ? [...new Set(ids.filter((id) => typeof id === 'string' && id))] : []
+  if (clean.length) localStorage.setItem(SELECTED_KB_STORAGE_KEY, JSON.stringify(clean))
+  else localStorage.removeItem(SELECTED_KB_STORAGE_KEY)
+  return clean
+}
+
 // 政策问答 SSE 流式对话
 export const chatWithPolicyApp = (message, chatId, model) => {
   const params = { message, chatId }
   if (model) params.model = model
+  const kbIds = getSelectedKbIds()
+  if (kbIds.length) params.kbIds = kbIds.join(',')
   return connectSSE('/ai/policy_app/chat/sse', params)
 }
 
@@ -78,6 +97,8 @@ export const chatWithResearchAgent = (message, model, conversationId) => {
   }
   const params = { message, chatId }
   if (model) params.model = model
+  const kbIds = getSelectedKbIds()
+  if (kbIds.length) params.kbIds = kbIds.join(',')
   return connectSSE('/ai/research/chat', params)
 }
 
@@ -187,6 +208,55 @@ export const submitFeedback = (messageId, rating, comment) =>
   request
     .post('/ai/feedback', { messageId, rating, comment }, { headers: csrfHeaders })
     .then((r) => r.data)
+
+// 知识库管理（P0）：列表/创建/更新/删除与成员管理
+export const listKnowledgeBases = () =>
+  request.get('/ai/kbs').then((r) => r.data)
+export const createKnowledgeBase = (payload) =>
+  request.post('/ai/kbs', payload, { headers: csrfHeaders }).then((r) => r.data)
+export const updateKnowledgeBase = (id, payload) =>
+  request.patch(`/ai/kbs/${encodeURIComponent(id)}`, payload, { headers: csrfHeaders }).then((r) => r.data)
+export const deleteKnowledgeBase = (id) =>
+  request.delete(`/ai/kbs/${encodeURIComponent(id)}`, { headers: csrfHeaders }).then((r) => r.data)
+export const listKnowledgeBaseDocuments = (id, params = {}) =>
+  request.get(`/ai/kbs/${encodeURIComponent(id)}/documents`, { params }).then((r) => r.data)
+export const uploadKnowledgeDocument = (id, file, title) => {
+  const form = new FormData()
+  form.append('file', file)
+  if (title) form.append('title', title)
+  return request
+    .post(`/ai/kbs/${encodeURIComponent(id)}/documents`, form, {
+      headers: { 'X-Policy-Request': '1' },
+      timeout: 180000
+    })
+    .then((r) => r.data)
+}
+export const getKnowledgeDocument = (kbId, documentId) =>
+  request.get(`/ai/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}`).then((r) => r.data)
+export const listDocumentChunks = (kbId, documentId, params = {}) =>
+  request.get(`/ai/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/chunks`, { params }).then((r) => r.data)
+export const updateDocumentChunk = (kbId, documentId, chunkId, payload) =>
+  request.put(`/ai/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}`, payload, { headers: csrfHeaders }).then((r) => r.data)
+export const listChunkRevisions = (kbId, documentId, chunkId) =>
+  request.get(`/ai/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}/revisions`).then((r) => r.data)
+export const revertDocumentChunk = (kbId, documentId, chunkId, payload) =>
+  request.post(`/ai/kbs/${encodeURIComponent(kbId)}/documents/${encodeURIComponent(documentId)}/chunks/${encodeURIComponent(chunkId)}/revert`, payload, { headers: csrfHeaders }).then((r) => r.data)
+export const reparseKnowledgeDocument = (id, documentId) =>
+  request.post(`/ai/kbs/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}/reparse`, null, { headers: csrfHeaders }).then((r) => r.data)
+export const cancelKnowledgeDocument = (id, documentId) =>
+  request.post(`/ai/kbs/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}/cancel`, null, { headers: csrfHeaders }).then((r) => r.data)
+export const deleteKnowledgeDocument = (id, documentId) =>
+  request.delete(`/ai/kbs/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentId)}`, { headers: csrfHeaders }).then((r) => r.data)
+export const batchKnowledgeDocuments = (id, action, documentIds) =>
+  request.post(`/ai/kbs/${encodeURIComponent(id)}/documents/batch`, { action, documentIds }, { headers: csrfHeaders }).then((r) => r.data)
+export const listKbMembers = (id) =>
+  request.get(`/ai/kbs/${encodeURIComponent(id)}/members`).then((r) => r.data)
+export const addKbMember = (id, payload) =>
+  request.post(`/ai/kbs/${encodeURIComponent(id)}/members`, payload, { headers: csrfHeaders }).then((r) => r.data)
+export const updateKbMember = (id, userId, payload) =>
+  request.put(`/ai/kbs/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, payload, { headers: csrfHeaders }).then((r) => r.data)
+export const removeKbMember = (id, userId) =>
+  request.delete(`/ai/kbs/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, { headers: csrfHeaders }).then((r) => r.data)
 
 // 基于当前 API 基地址拼接后端资源地址（头像、管理后台对象下载等）
 export const apiUrl = (path) => {
@@ -316,6 +386,27 @@ export default {
   chatWithWriting,
   chatWithManus,
   getPersistentChatId,
+  getSelectedKbIds,
+  setSelectedKbIds,
+  listKnowledgeBases,
+  createKnowledgeBase,
+  updateKnowledgeBase,
+  deleteKnowledgeBase,
+  listKnowledgeBaseDocuments,
+  uploadKnowledgeDocument,
+  getKnowledgeDocument,
+  listDocumentChunks,
+  updateDocumentChunk,
+  listChunkRevisions,
+  revertDocumentChunk,
+  reparseKnowledgeDocument,
+  cancelKnowledgeDocument,
+  deleteKnowledgeDocument,
+  batchKnowledgeDocuments,
+  listKbMembers,
+  addKbMember,
+  updateKbMember,
+  removeKbMember,
   getCurrentUser,
   loginAccount,
   registerAccount,
