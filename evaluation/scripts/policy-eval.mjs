@@ -25,7 +25,8 @@ const model = opt('--model', process.env.POLICY_EVAL_MODEL || 'deepseek-flash')
 const onlyCase = opt('--case', '')
 const onlyCases = opt('--cases', '').split(',').map((s) => s.trim()).filter(Boolean)
 const onlyCategory = opt('--category', '')
-const dataset = JSON.parse(fs.readFileSync(path.join(root, 'evaluation', 'policy-eval-set.json'), 'utf8'))
+const datasetFile = opt('--dataset', 'policy-eval-set.json')
+const dataset = JSON.parse(fs.readFileSync(path.isAbsolute(datasetFile) ? datasetFile : path.join(root, 'evaluation', datasetFile), 'utf8'))
 const cases = dataset.cases.filter((c) => (!onlyCase || c.id === onlyCase)
   && (!onlyCases.length || onlyCases.includes(c.id))
   && (!onlyCategory || c.category === onlyCategory))
@@ -173,7 +174,7 @@ async function runCase(c, cookie) {
   const pass = completed && missing.length === 0 && forbiddenHits.length === 0 && evidenceOk
     && sourceMatched !== false && effectiveStatusMatched !== false
   return {
-    id: c.id, category: c.category, mode: c.mode, model, asOf: c.asOf || null, pass, completed, doneStatus, error: errorMessage || null,
+    id: c.id, category: c.category, mode: c.mode, model, question: c.question, asOf: c.asOf || null, pass, completed, doneStatus, error: errorMessage || null,
     keywordHits: hits, keywordMissing: missing, forbiddenHits, sourceMatched, effectiveStatusMatched,
     citations, citationIds, invalidCitations, sources: sourceList.length,
     textChars: text.length, latencyMs, answer: text, sourceList
