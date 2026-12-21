@@ -1,6 +1,7 @@
 package io.github.heartfire.policytong.policy.retrieval;
 
 import io.github.heartfire.policytong.policy.document.PolicyCorpusRepository;
+import io.github.heartfire.policytong.policy.kb.KbScope;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -21,24 +22,35 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
     }
 
     @Override public List<Document> similaritySearch(SearchRequest request) {
+        return similaritySearch(request, KbScope.defaultPolicy());
+    }
+
+    private List<Document> similaritySearch(SearchRequest request, KbScope scope) {
         if (request.hasFilterExpression()) throw new IllegalArgumentException("地域与时效过滤尚未实现，不能忽略传入条件");
         if (request.getQuery() == null || request.getQuery().isBlank() || request.getTopK() < 1 || request.getTopK() > 20)
             throw new IllegalArgumentException("查询内容不能为空，数量为1至20");
-        try { return repository.search(profile, encoder.apply(request.getQuery()), request.getTopK(), request.getSimilarityThreshold()); }
+        try { return repository.search(profile, encoder.apply(request.getQuery()), request.getTopK(),
+                request.getSimilarityThreshold(), scope); }
         catch (SQLException e) { throw new IllegalStateException("持久证据库查询失败", e); }
     }
 
     @Override public List<Document> hybridSearch(String originalQuestion, SearchRequest request) {
-        List<Document> semantic = similaritySearch(request);
+        return hybridSearch(originalQuestion, request, KbScope.defaultPolicy());
+    }
+
+    @Override public List<Document> hybridSearch(String originalQuestion, SearchRequest request, KbScope scope) {
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
+        List<Document> semantic = similaritySearch(request, scope);
         try {
             // 查询改写可能波动：同时保留原始问题的语义召回，避免改写差异导致关键条款时有时无。
             List<Document> originalSemantic = List.of();
             if (originalQuestion != null && !originalQuestion.isBlank()
                     && (request.getQuery() == null || !request.getQuery().strip().equals(originalQuestion.strip()))) {
                 originalSemantic = repository.search(profile, encoder.apply(originalQuestion),
-                        request.getTopK(), request.getSimilarityThreshold());
+                        request.getTopK(), request.getSimilarityThreshold(), scope);
             }
-            List<Document> keyword = repository.searchKeywords(profile, keywords(originalQuestion), Math.max(request.getTopK(), 20));
+            List<Document> keyword = repository.searchKeywords(profile, keywords(originalQuestion),
+                    Math.max(request.getTopK(), 20), scope);
             var merged = new java.util.LinkedHashMap<String, Document>();
             var scores = new java.util.HashMap<String, Double>();
             for (List<Document> channel : List.of(semantic, originalSemantic, keyword)) {

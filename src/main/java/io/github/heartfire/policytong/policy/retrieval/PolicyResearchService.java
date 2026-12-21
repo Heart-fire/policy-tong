@@ -2,6 +2,7 @@ package io.github.heartfire.policytong.policy.retrieval;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import io.github.heartfire.policytong.policy.document.CorpusFiles;
+import io.github.heartfire.policytong.policy.kb.KbScope;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -37,15 +38,23 @@ public final class PolicyResearchService {
         this.planningSkill = planningSkill;
     }
 
-    public Flux<Update> investigate(String question, LocalDate asOf, ChatModel model, ChatOptions options) {
+    public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
+                                    ChatModel model, ChatOptions options) {
+        return investigate(question, currentQuestion, asOf, model, options, KbScope.defaultPolicy());
+    }
+
+    public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
+                                    ChatModel model, ChatOptions options, KbScope scope) {
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         return Flux.create(sink -> {
             int limit = evidenceService.searchLimit();
+            String requestedDistrict = PolicyDistrictScope.singleRequestedDistrict(currentQuestion);
             checkActive(sink);
             sink.next(new Step("SEARCHING", 1, 0, List.of(), null, null));
-            var initial = evidenceService.search(question, limit);
+            var initial = evidenceService.search(question, limit, scope);
             checkActive(sink);
             var documents = initial.documents();
-            var bundle = evidenceService.assemble(initial.query(), question, asOf, documents, limit);
+            var bundle = evidenceService.assemble(initial.query(), question, asOf, documents, limit, requestedDistrict);
             var initialChunks = bundle.evidence().stream().map(PolicyEvidenceService.Evidence::chunkId).toList();
             sink.next(new Step("ROUND_RESULT", 1, initialChunks.size(), initialChunks, null, null));
 
@@ -78,7 +87,7 @@ public final class PolicyResearchService {
                 sink.next(new Step("SEARCHING", round, bundle.evidence().size(), List.of(), nextQuery, null));
                 List<Document> additional;
                 try {
-                    additional = evidenceService.searchDocuments(nextQuery, nextQuery, limit);
+                    additional = evidenceService.searchDocuments(nextQuery, nextQuery, limit, scope);
                 } catch (CancellationException e) {
                     throw e;
                 } catch (RuntimeException e) {
@@ -88,7 +97,7 @@ public final class PolicyResearchService {
                 }
                 checkActive(sink);
                 var merged = merge(additional, documents);
-                var candidate = evidenceService.assemble(initial.query(), question, asOf, merged, limit);
+                var candidate = evidenceService.assemble(initial.query(), question, asOf, merged, limit, requestedDistrict);
                 var existingChunks = bundle.evidence().stream().map(PolicyEvidenceService.Evidence::chunkId)
                         .collect(Collectors.toSet());
                 var addedChunks = candidate.evidence().stream().map(PolicyEvidenceService.Evidence::chunkId)

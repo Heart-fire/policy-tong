@@ -15,7 +15,7 @@ public class PolicyFeatureAccessConfig implements WebMvcConfigurer {
                 .addPathPatterns("/ai/research/**", "/ai/preparation/**", "/ai/files/**", "/ai/observability/**",
                         "/ai/conversations/**", "/ai/favorites/**", "/ai/feedback/**", "/ai/profile/**");
         registry.addInterceptor(new CsrfRequired())
-                .addPathPatterns("/ai/conversations/**", "/ai/favorites/**", "/ai/feedback/**", "/ai/profile/**");
+                .addPathPatterns("/ai/conversations/**", "/ai/favorites/**", "/ai/feedback/**", "/ai/profile/**", "/ai/kbs/**");
         registry.addInterceptor(new AdminRequired())
                 .addPathPatterns("/ai/admin/**");
     }

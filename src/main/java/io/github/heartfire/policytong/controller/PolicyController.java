@@ -8,16 +8,22 @@ import io.github.heartfire.policytong.policy.auth.AuthPrincipal;
 import io.github.heartfire.policytong.policy.chat.PolicyChatService;
 import io.github.heartfire.policytong.policy.conversation.GuestChatMemory;
 import io.github.heartfire.policytong.policy.conversation.GuestConversationIdentity;
+import io.github.heartfire.policytong.policy.kb.KbAccessService;
+import io.github.heartfire.policytong.policy.kb.KbException;
+import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.runtime.SseRunCoordinator;
 import io.github.heartfire.policytong.security.guard.InputGuard;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.io.UrlResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -52,15 +58,26 @@ public class PolicyController {
     private final WritingTypeCatalog writingTypeCatalog;
     private final PolicyChatService chatService;
     private final InputGuard guard;
+    private final KbAccessService kbAccess;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
 
     public PolicyController(PolicyApp policyApp, SseRunCoordinator runs,
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard) {
+        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null);
+    }
+
+    @Autowired
+    public PolicyController(PolicyApp policyApp, SseRunCoordinator runs,
+                            ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
+                            PolicyChatService chatService,
+                            @Qualifier("inputGuard") ObjectProvider<InputGuard> guard,
+                            KbAccessService kbAccess) {
         this.policyApp = policyApp; this.runs = runs;
         this.modelRegistry = modelRegistry; this.writingTypeCatalog = writingTypeCatalog;
         this.chatService = chatService; this.guard = guard.getIfAvailable();
+        this.kbAccess = kbAccess;
     }
 
     @GetMapping("/models")
@@ -71,26 +88,30 @@ public class PolicyController {
 
     @GetMapping(value = "/policy_app/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter doChatWithPolicyAppBySse(String message, String chatId, String model, String asOf,
+                                               @RequestParam(required = false) String kbIds,
                                                HttpServletRequest request) {
         validateMessage(message);
         LocalDate requestDate = parseAsOf(asOf);
         var selected = resolveModel(model);
         String rawChatId = conversationId(chatId);
         String scope = GuestConversationIdentity.scope(request, rawChatId);
+        KbScope kbScope = resolveKbScope(kbIds, request);
         return runChat(message, request, rawChatId, scope, "qa", "/ai/policy_app/chat/sse", selected, Map.of(),
-                memory -> policyApp.streamAnswer(message, scope, selected.chatModel(), memory, selected.options(), requestDate));
+                memory -> policyApp.streamAnswer(message, scope, selected.chatModel(), memory, selected.options(), requestDate, kbScope));
     }
 
     @GetMapping(value = "/research/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter doChatWithResearchAgent(String message, String model, String chatId, String asOf,
+                                              @RequestParam(required = false) String kbIds,
                                               HttpServletRequest request) {
         validateMessage(message);
         LocalDate requestDate = parseAsOf(asOf);
         var selected = resolveModel(model);
         String rawChatId = conversationId(chatId);
         String scope = GuestConversationIdentity.scope(request, rawChatId);
+        KbScope kbScope = resolveKbScope(kbIds, request);
         return runChat(message, request, rawChatId, scope, "research", "/ai/research/chat", selected, Map.of(),
-                memory -> policyApp.streamAnalysis(message, scope, selected.chatModel(), memory, selected.options(), requestDate));
+                memory -> policyApp.streamAnalysis(message, scope, selected.chatModel(), memory, selected.options(), requestDate, kbScope));
     }
 
     @GetMapping(value = "/writing/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -163,6 +184,30 @@ public class PolicyController {
             try { return UUID.fromString(auth.id()); } catch (IllegalArgumentException ignored) { }
         }
         return null;
+    }
+
+    /** 解析并校验本轮知识库范围：不传时默认公开政策库，传了无权限知识库直接拒绝。 */
+    private KbScope resolveKbScope(String rawKbIds, HttpServletRequest request) {
+        if (rawKbIds == null || rawKbIds.isBlank()) {
+            if (kbAccess == null) return KbScope.defaultPolicy();
+            try { return kbAccess.retrievalScope(KnowledgeBaseController.caller(request), List.of()); }
+            catch (java.sql.SQLException e) { throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "知识库范围校验失败"); }
+        }
+        if (kbAccess == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "知识库服务暂不可用");
+        List<UUID> ids = new java.util.ArrayList<>();
+        for (String part : rawKbIds.split(",")) {
+            String value = part.trim();
+            if (value.isEmpty()) continue;
+            try { ids.add(UUID.fromString(value)); }
+            catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "知识库标识无效"); }
+        }
+        try { return kbAccess.retrievalScope(KnowledgeBaseController.caller(request), ids.isEmpty() ? List.of() : ids); }
+        catch (java.sql.SQLException e) { throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "知识库范围校验失败"); }
+    }
+
+    @ExceptionHandler(KbException.class)
+    public ResponseEntity<Map<String, Object>> handleKbException(KbException e) {
+        return ResponseEntity.status(e.status()).body(Map.of("code", e.code(), "message", e.getMessage()));
     }
 
     private String resolveWritingType(String writingType) {
