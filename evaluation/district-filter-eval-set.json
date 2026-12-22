@@ -5,6 +5,7 @@
     {
       "id": "df-pos-tz-postdoc-amount",
       "category": "同区可答",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "通州区博士后工作站对新认定的工作站和进站博士后有哪些资金资助？",
       "expectedKeywordGroups": [
@@ -37,6 +38,7 @@
     {
       "id": "df-pos-mtg-tobacco-distance",
       "category": "同区可答",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "门头沟区烟草制品零售点合理布局规定中，城区和山区零售点间距分别不低于多少米？",
       "expectedKeywordGroups": [
@@ -60,6 +62,7 @@
     {
       "id": "df-pos-hd-tobacco-distance",
       "category": "同区可答",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "海淀区烟草制品零售点合理布局规定中，一般区域零售点的间距要求是多少？",
       "expectedKeywordGroups": [
@@ -79,6 +82,7 @@
     {
       "id": "df-pos-hd-tobacco-school",
       "category": "同区可答",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "海淀区烟草制品零售点合理布局规定中，幼儿园、中小学校周边多少米内不予发放烟草制品零售点？",
       "expectedKeywordGroups": [
@@ -98,6 +102,7 @@
     {
       "id": "df-pos-dx-education",
       "category": "同区可答",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "大兴区2026年义务教育阶段入学工作的意见中，非本市户籍适龄儿童少年入学需要提交哪些材料？",
       "expectedKeywordGroups": [
@@ -125,6 +130,7 @@
     {
       "id": "df-pos-cy-education",
       "category": "同区可答",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "朝阳区2026年义务教育阶段入学工作的意见中，非本市户籍适龄儿童小学入学需要满足什么条件？",
       "expectedKeywordGroups": [
@@ -150,6 +156,7 @@
     {
       "id": "df-pos-tz-waste-effective",
       "category": "同区可答",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "通州区生活垃圾处理行业运营补贴控制标准从哪天起施行？",
       "expectedKeywordGroups": [
@@ -169,6 +176,7 @@
     {
       "id": "df-pos-my-science-base",
       "category": "同区可答",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "密云区2026年科普基地申报的申报主体和申报时间是什么？",
       "expectedKeywordGroups": [
@@ -195,6 +203,7 @@
     {
       "id": "df-pos-hd-flex-subsidy",
       "category": "同区可答",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴的补贴比例和补贴期限是怎么规定的？",
       "expectedKeywordGroups": [
@@ -217,6 +226,7 @@
     {
       "id": "df-other-cy-postdoc",
       "category": "只有外区资料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "朝阳区博士后工作站对新认定的工作站和进站博士后有哪些资金资助？",
       "expectedKeywordGroups": [
@@ -256,6 +266,7 @@
     {
       "id": "df-other-tz-flex",
       "category": "只有外区资料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "通州区灵活就业社会保险补贴的补贴标准和申请条件是什么？",
       "expectedKeywordGroups": [
@@ -295,6 +306,7 @@
     {
       "id": "df-other-dx-flex",
       "category": "只有外区资料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "大兴区灵活就业社保补贴的申请条件和补贴期限是什么？",
       "expectedKeywordGroups": [
@@ -336,6 +348,7 @@
     {
       "id": "df-other-cy-tobacco",
       "category": "只有外区资料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "朝阳区烟草制品零售点合理布局规定的间距要求是多少？",
       "expectedKeywordGroups": [
@@ -377,6 +390,7 @@
     {
       "id": "df-other-sy-tobacco",
       "category": "只有外区资料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "顺义区烟草制品零售点合理布局规定的零售点间距标准是多少？",
       "expectedKeywordGroups": [
@@ -418,6 +432,7 @@
     {
       "id": "df-other-cy-science",
       "category": "只有外区资料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "朝阳区2026年科普基地申报的申报主体和申报时间是什么？",
       "expectedKeywordGroups": [
@@ -459,6 +474,7 @@
     {
       "id": "df-other-dx-postdoc",
       "category": "只有外区资料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "大兴区博士后工作站对新认定的工作站有哪些资金资助？",
       "expectedKeywordGroups": [
@@ -500,6 +516,7 @@
     {
       "id": "df-miss-hd-subsidy-amount",
       "category": "资料缺关键条款",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴每个月具体能领多少钱？2026年的补贴金额是多少？",
       "expectedKeywordGroups": [
@@ -532,6 +549,7 @@
     {
       "id": "df-miss-hd-subsidy-form",
       "category": "资料缺关键条款",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴的申请表在哪里下载？线上申请的具体网址是什么？",
       "expectedKeywordGroups": [
@@ -570,6 +588,7 @@
     {
       "id": "df-miss-tz-postdoc-apartment-area",
       "category": "资料缺关键条款",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "通州区博士后工作站管理办法规定，博士后人才公寓的面积标准是多少平方米？",
       "expectedKeywordGroups": [
@@ -600,6 +619,7 @@
     {
       "id": "df-miss-mtg-tobacco-ecig",
       "category": "资料缺关键条款",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "门头沟区烟草制品零售点合理布局规定中，电子烟零售点的具体间距标准是多少米？",
       "expectedKeywordGroups": [
@@ -630,6 +650,7 @@
     {
       "id": "df-cmp-postdoc-tz-cy",
       "category": "跨区比较",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "比较通州区与朝阳区博士后工作站的资金资助政策，有哪些相同和不同？",
       "expectedKeywordGroups": [
@@ -669,6 +690,7 @@
     {
       "id": "df-cmp-tobacco-hd-mtg",
       "category": "跨区比较",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "海淀区和门头沟区烟草制品零售点合理布局规定中，幼儿园、中小学校周边多少米内不予发放烟草制品零售点？",
       "expectedKeywordGroups": [

@@ -31,4 +31,18 @@ class PolicyEvaluationSetTest {
         }
         assertEquals(Set.of("qa", "research", "writing"), modes);
     }
+
+    @Test void evaluationSetsHaveThreeDifficultyLevels() throws Exception {
+        for (String file : new String[]{"evaluation/policy-eval-set.json", "evaluation/district-filter-eval-set.json"}) {
+            JsonNode root = CorpusFiles.JSON.readTree(Path.of(file).toFile());
+            Set<String> difficulties = new HashSet<>();
+            for (JsonNode item : root.path("cases")) {
+                String difficulty = item.path("difficulty").asText();
+                assertTrue(Set.of("easy", "medium", "hard").contains(difficulty),
+                        file + " 用例缺少合法难度: " + item.path("id").asText());
+                difficulties.add(difficulty);
+            }
+            assertEquals(Set.of("easy", "medium", "hard"), difficulties, file);
+        }
+    }
 }

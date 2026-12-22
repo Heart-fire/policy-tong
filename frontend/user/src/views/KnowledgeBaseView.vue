@@ -330,7 +330,7 @@
             <div class="eval-form">
               <label><span>评测题集</span>
                 <select v-model="evalDataset" class="tool-select" :disabled="!canEdit || evalStarting">
-                  <option v-for="d in evalDatasets" :key="d.id" :value="d.id">{{ d.name }}（{{ d.qaCount }} 题）</option>
+                  <option v-for="d in evalDatasets" :key="d.id" :value="d.id">{{ d.name }}（{{ d.qaCount }} 题<template v-if="d.difficultyCounts"> · 简单 {{ d.difficultyCounts.easy || 0 }} / 中等 {{ d.difficultyCounts.medium || 0 }} / 困难 {{ d.difficultyCounts.hard || 0 }}</template>）</option>
                 </select>
               </label>
               <label><span>模型</span>
@@ -395,12 +395,29 @@
                   <div><span>平均来源/引用</span><strong>{{ evalDetail.metrics?.avgSources || 0 }} / {{ evalDetail.metrics?.avgCitations || 0 }}</strong></div>
                   <div><span>失败题</span><strong>{{ evalDetail.metrics?.failedCases || 0 }}</strong></div>
                 </div>
+                <div v-if="evalDetail.metrics?.byDifficulty" class="eval-difficulty-grid">
+                  <div v-for="level in difficultyOrder" :key="level" class="eval-difficulty-card">
+                    <template v-if="evalDetail.metrics.byDifficulty[level]">
+                      <div class="difficulty-head">
+                        <span class="difficulty-tag" :class="`difficulty-${level}`">{{ difficultyLabel(level) }}</span>
+                        <span class="muted">{{ evalDetail.metrics.byDifficulty[level].passedCases || 0 }} / {{ evalDetail.metrics.byDifficulty[level].totalCases || 0 }} 通过</span>
+                      </div>
+                      <strong>通过率 {{ pct(evalDetail.metrics.byDifficulty[level].rulePassRate) }}</strong>
+                      <span class="muted">误答 {{ evalDetail.metrics.byDifficulty[level].falseAnswerRate == null ? '—' : pct(evalDetail.metrics.byDifficulty[level].falseAnswerRate) }} · 引用支持 {{ evalDetail.metrics.byDifficulty[level].citationSupportRate == null ? '—' : pct(evalDetail.metrics.byDifficulty[level].citationSupportRate) }}</span>
+                      <span class="muted">平均 {{ evalDetail.metrics.byDifficulty[level].avgLatencyMs || 0 }}ms · P95 {{ evalDetail.metrics.byDifficulty[level].p95LatencyMs || 0 }}ms</span>
+                    </template>
+                    <template v-else>
+                      <div class="difficulty-head"><span class="difficulty-tag" :class="`difficulty-${level}`">{{ difficultyLabel(level) }}</span><span class="muted">暂无题目</span></div>
+                    </template>
+                  </div>
+                </div>
                 <div class="eval-report-table">
                   <div class="eval-report-row head">
-                    <span>题号</span><span>类别</span><span>规则</span><span>评审</span><span>耗时</span><span>回答摘要</span>
+                    <span>题号</span><span>难度</span><span>类别</span><span>规则</span><span>评审</span><span>耗时</span><span>回答摘要</span>
                   </div>
                   <div v-for="item in evalDetail.report" :key="item.id" class="eval-report-row">
                     <span class="mono">{{ item.id }}</span>
+                    <span><span class="difficulty-tag" :class="`difficulty-${item.difficulty || 'medium'}`">{{ difficultyLabel(item.difficulty) }}</span></span>
                     <span>{{ item.category }}</span>
                     <span class="status-tag" :class="item.pass ? 'status-completed' : 'status-failed'">{{ item.pass ? '通过' : '未通过' }}</span>
                     <span>
@@ -1041,6 +1058,11 @@ function runStatusMeta(status) {
     COMPLETED: { label: '已完成', cls: 'status-completed' },
     FAILED: { label: '失败', cls: 'status-failed' }
   }[status] || { label: status || '—', cls: 'status-completed' }
+}
+
+const difficultyOrder = ['easy', 'medium', 'hard']
+function difficultyLabel(level) {
+  return { easy: '简单', medium: '中等', hard: '困难' }[level] || '中等'
 }
 
 function pct(value) {
@@ -2063,11 +2085,18 @@ onBeforeUnmount(() => {
 .eval-metric-grid span { color: #64748b; }
 .eval-metric-grid strong { color: #1e293b; }
 .eval-report-table { display: flex; flex-direction: column; border: 1px solid #e5e9f1; border-radius: 10px; overflow: hidden; background: #fff; }
-.eval-report-row { display: grid; grid-template-columns: 1.2fr .8fr .7fr .8fr .7fr 1.8fr; gap: 8px; padding: 8px 10px; border-top: 1px solid #f1f5f9; font-size: 12px; align-items: start; }
+.eval-report-row { display: grid; grid-template-columns: 1.2fr .55fr .7fr .65fr .75fr .7fr 1.8fr; gap: 8px; padding: 8px 10px; border-top: 1px solid #f1f5f9; font-size: 12px; align-items: start; }
 .eval-report-row.metric-row { grid-template-columns: 1fr 1.2fr .9fr .7fr 1fr 1.4fr; }
 .eval-report-row.head { background: #f8fafc; font-weight: 600; color: #475569; border-top: none; }
+.eval-difficulty-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.eval-difficulty-card { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid #e5e9f1; border-radius: 10px; background: #f8fafc; font-size: 12px; }
+.difficulty-head { display: flex; align-items: center; gap: 8px; }
+.difficulty-tag { display: inline-flex; align-items: center; justify-content: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.difficulty-easy { background: #e8f7ee; color: #227245; }
+.difficulty-medium { background: #fff4e5; color: #9a5b13; }
+.difficulty-hard { background: #fdecec; color: #b23a3a; }
 .eval-answer summary { cursor: pointer; color: #2563eb; font-size: 12px; }
 .eval-answer pre { white-space: pre-wrap; word-break: break-word; background: #f8fafc; border-radius: 6px; padding: 8px; font-size: 11px; max-height: 260px; overflow: auto; margin: 6px 0 4px; }
 .mono { word-break: break-all; }
-@media (max-width: 860px) { .eval-metric-grid { grid-template-columns: 1fr 1fr; } .eval-report-table { overflow-x: auto; } .eval-report-row { min-width: 720px; } }
+@media (max-width: 860px) { .eval-metric-grid, .eval-difficulty-grid { grid-template-columns: 1fr 1fr; } .eval-report-table { overflow-x: auto; } .eval-report-row { min-width: 720px; } }
 </style>

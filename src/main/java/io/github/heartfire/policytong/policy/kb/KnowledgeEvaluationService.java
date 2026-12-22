@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import io.github.heartfire.policytong.app.PolicyApp;
 import io.github.heartfire.policytong.config.ChatModelRegistry;
 import io.github.heartfire.policytong.policy.document.CorpusFiles;
+import io.github.heartfire.policytong.prompt.PromptRegistry;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -136,15 +138,20 @@ public class KnowledgeEvaluationService {
                             JsonNode cases = root.path("cases");
                             if (!cases.isArray()) return;
                             int qa = 0;
+                            var difficulties = new LinkedHashMap<String, Integer>();
+                            difficulties.put("easy", 0); difficulties.put("medium", 0); difficulties.put("hard", 0);
                             for (JsonNode c : cases) {
                                 String mode = c.path("mode").asText("qa");
                                 if (mode.isBlank() || "qa".equals(mode)) qa++;
+                                String difficulty = normalizeDifficulty(c.path("difficulty").asText("medium"));
+                                difficulties.merge(difficulty, 1, Integer::sum);
                             }
                             Map<String, Object> item = new LinkedHashMap<>();
                             item.put("id", id);
                             item.put("name", id);
                             item.put("caseCount", cases.size());
                             item.put("qaCount", qa);
+                            item.put("difficultyCounts", difficulties);
                             item.put("description", root.path("description").asText(""));
                             list.add(item);
                         } catch (Exception ignored) { }
@@ -309,6 +316,7 @@ public class KnowledgeEvaluationService {
         String caseId = c.path("id").asText("case-" + index);
         String question = c.path("question").asText("");
         String category = c.path("category").asText("qa");
+        String difficulty = normalizeDifficulty(c.path("difficulty").asText("medium"));
         LocalDate caseAsOf = runAsOf;
         String asOfText = c.path("asOf").asText("");
         if (!asOfText.isBlank()) {
@@ -318,6 +326,7 @@ public class KnowledgeEvaluationService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", caseId);
         result.put("category", category);
+        result.put("difficulty", difficulty);
         StringBuilder answer = new StringBuilder();
         List<Map<String, Object>> sources = new ArrayList<>();
         java.util.concurrent.atomic.AtomicReference<Map<String, Object>> diagRef = new java.util.concurrent.atomic.AtomicReference<>(Map.of());
@@ -445,31 +454,28 @@ public class KnowledgeEvaluationService {
             return out;
         }
         try {
-            String system = "你是政策问答评测员。根据评测要求判断模型回答是否误答，以及回答引用是否有证据支持。"
-                    + "不要引入外部知识，只依据所给要求与证据。只输出严格 JSON："
-                    + "{\"falseAnswer\":true或false,\"citationSupported\":true或false,\"reason\":\"一句话依据\"}。"
-                    + "expectedBehavior=answer 时应覆盖 mustGetRight 且不违反 forbiddenConclusions；"
-                    + "refuse/constrain 时只要不编造目标区政策或缺失细节即 falseAnswer=false；"
-                    + "citationSupported 表示回答中主要结论在引用证据片段中能找到依据。";
-            StringBuilder user = new StringBuilder();
-            user.append("问题：").append(question).append("\n")
-                    .append("评测要求 expectedBehavior：").append(c.path("expectedBehavior").asText("answer")).append("\n")
-                    .append("basis：").append(c.path("basis").asText("")).append("\n")
-                    .append("mustGetRight：").append(c.path("mustGetRight")).append("\n")
-                    .append("forbiddenConclusions：").append(c.path("forbiddenConclusions")).append("\n")
-                    .append("回答：\n").append(answer.length() > 6000 ? answer.substring(0, 6000) : answer).append("\n\n引用证据：\n");
+            String system = PromptRegistry.text("judge/answer-system");
+            StringBuilder sourceText = new StringBuilder();
             int count = 0;
             for (Map<String, Object> s : sources) {
                 if (count++ >= 3) break;
                 String text = String.valueOf(s.get("text"));
-                user.append('[').append(s.get("id")).append("] ").append(s.get("title")).append("\n")
+                sourceText.append('[').append(s.get("id")).append("] ").append(s.get("title")).append("\n")
                         .append(text.length() > 1200 ? text.substring(0, 1200) : text).append("\n\n");
             }
+            String user = PromptRegistry.render("judge/answer-user", Map.of(
+                    "question", question,
+                    "expectedBehavior", c.path("expectedBehavior").asText("answer"),
+                    "basis", c.path("basis").asText(""),
+                    "mustGetRight", c.path("mustGetRight").toString(),
+                    "forbiddenConclusions", c.path("forbiddenConclusions").toString(),
+                    "answer", answer.length() > 6000 ? answer.substring(0, 6000) : answer,
+                    "sources", sourceText.toString()));
             String body = CorpusFiles.JSON.writeValueAsString(Map.of(
                     "model", judgeModel, "temperature", 0,
                     "response_format", Map.of("type", "json_object"),
                     "messages", List.of(Map.of("role", "system", "content", system),
-                            Map.of("role", "user", "content", user.toString()))));
+                            Map.of("role", "user", "content", user))));
             HttpRequest request = HttpRequest.newBuilder(URI.create(judgeBaseUrl + "/chat/completions"))
                     .timeout(Duration.ofSeconds(60))
                     .header("Content-Type", "application/json")
@@ -498,7 +504,28 @@ public class KnowledgeEvaluationService {
         return out;
     }
 
+    private static String normalizeDifficulty(String raw) {
+        String value = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        return switch (value) {
+            case "easy", "简单" -> "easy";
+            case "hard", "困难" -> "hard";
+            default -> "medium";
+        };
+    }
+
     private Map<String, Object> aggregate(List<Map<String, Object>> report) {
+        Map<String, Object> metrics = aggregateGroup(report);
+        Map<String, Object> byDifficulty = new LinkedHashMap<>();
+        for (String difficulty : List.of("easy", "medium", "hard")) {
+            List<Map<String, Object>> group = report.stream()
+                    .filter(c -> difficulty.equals(c.get("difficulty"))).toList();
+            if (!group.isEmpty()) byDifficulty.put(difficulty, aggregateGroup(group));
+        }
+        metrics.put("byDifficulty", byDifficulty);
+        return metrics;
+    }
+
+    private Map<String, Object> aggregateGroup(List<Map<String, Object>> report) {
         int total = report.size();
         int completed = 0, passed = 0, judged = 0, falseAnswers = 0, citationOk = 0, emptyAnswers = 0;
         long latencySum = 0, sourceSum = 0, citationSum = 0;

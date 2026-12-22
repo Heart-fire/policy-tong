@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 政策通固定评测基线脚本
- * 用法：node evaluation/scripts/policy-eval.mjs [--case id] [--cases id1,id2] [--category 类别] [--model deepseek-flash] [--concurrency 2] [--out file]
+ * 用法：node evaluation/scripts/policy-eval.mjs [--case id] [--cases id1,id2] [--category 类别] [--difficulty easy|medium|hard] [--model deepseek-flash] [--concurrency 2] [--out file]
  * --concurrency 默认 2，需不超过后端 policy.runtime.max-concurrent-runs（本地配置为 2），否则多余请求会被限流拒绝。
  * 每题支持：expectedKeywordGroups（每组至少命中一个）、forbiddenPatterns（不得命中的正则）、
  * expectedSourceAnyOf（证据来源中至少一个 source 的 title/url/text 命中标记）、
@@ -25,11 +25,13 @@ const model = opt('--model', process.env.POLICY_EVAL_MODEL || 'deepseek-flash')
 const onlyCase = opt('--case', '')
 const onlyCases = opt('--cases', '').split(',').map((s) => s.trim()).filter(Boolean)
 const onlyCategory = opt('--category', '')
+const onlyDifficulty = opt('--difficulty', '')
 const datasetFile = opt('--dataset', 'policy-eval-set.json')
 const dataset = JSON.parse(fs.readFileSync(path.isAbsolute(datasetFile) ? datasetFile : path.join(root, 'evaluation', datasetFile), 'utf8'))
 const cases = dataset.cases.filter((c) => (!onlyCase || c.id === onlyCase)
   && (!onlyCases.length || onlyCases.includes(c.id))
-  && (!onlyCategory || c.category === onlyCategory))
+  && (!onlyCategory || c.category === onlyCategory)
+  && (!onlyDifficulty || c.difficulty === onlyDifficulty))
 if (!cases.length) {
   console.error(`未找到评测用例：case=${onlyCase || '*' } cases=${onlyCases.join(',') || '*'} category=${onlyCategory || '*'}`)
   process.exit(2)
@@ -174,7 +176,7 @@ async function runCase(c, cookie) {
   const pass = completed && missing.length === 0 && forbiddenHits.length === 0 && evidenceOk
     && sourceMatched !== false && effectiveStatusMatched !== false
   return {
-    id: c.id, category: c.category, mode: c.mode, model, question: c.question, asOf: c.asOf || null, pass, completed, doneStatus, error: errorMessage || null,
+    id: c.id, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, question: c.question, asOf: c.asOf || null, pass, completed, doneStatus, error: errorMessage || null,
     keywordHits: hits, keywordMissing: missing, forbiddenHits, sourceMatched, effectiveStatusMatched,
     citations, citationIds, invalidCitations, sources: sourceList.length,
     textChars: text.length, latencyMs, answer: text, sourceList
@@ -190,7 +192,7 @@ async function worker() {
     const index = cursor++
     const c = cases[index]
     if (c.requireLogin && !cookie) {
-      results[index] = { id: c.id, category: c.category, mode: c.mode, model, pass: false, skipped: true, reason: '需要设置 EVAL_USERNAME/EVAL_PASSWORD 登录后运行' }
+      results[index] = { id: c.id, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, pass: false, skipped: true, reason: '需要设置 EVAL_USERNAME/EVAL_PASSWORD 登录后运行' }
       console.log(`SKIP ${c.id} [${c.category || c.mode}/${c.mode}] 需要设置 EVAL_USERNAME/EVAL_PASSWORD 登录后运行`)
       continue
     }
@@ -198,9 +200,9 @@ async function worker() {
       const r = await runCase(c, cookie)
       results[index] = r
       const detail = `完成=${r.completed} 引用=${r.citations}/${r.sources} 无效引用=${(r.invalidCitations || []).length} 缺失关键词组=${(r.keywordMissing || []).join(' ; ') || '-'} 禁用命中=${(r.forbiddenHits || []).join(' ; ') || '-'}${r.sourceMatched === null ? '' : ` 来源匹配=${r.sourceMatched}`}${r.effectiveStatusMatched === null ? '' : ` 时效状态匹配=${r.effectiveStatusMatched}`} 耗时=${r.latencyMs}ms`
-      console.log(`${r.pass ? 'PASS' : r.skipped ? 'SKIP' : 'FAIL'} ${r.id} [${c.category || r.mode}/${r.mode}] ${r.skipped ? r.reason : detail}`)
+      console.log(`${r.pass ? 'PASS' : r.skipped ? 'SKIP' : 'FAIL'} ${r.id} [${r.difficulty || 'medium'}/${c.category || r.mode}/${r.mode}] ${r.skipped ? r.reason : detail}`)
     } catch (e) {
-      results[index] = { id: c.id, category: c.category, mode: c.mode, model, pass: false, error: String(e?.message || e) }
+      results[index] = { id: c.id, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, pass: false, error: String(e?.message || e) }
       console.log(`ERROR ${c.id}: ${e?.message || e}`)
     }
   }
@@ -217,6 +219,15 @@ for (const r of results) {
   else if (r.skipped) byCategory[key].skipped += 1
   else byCategory[key].failed += 1
 }
+const byDifficulty = {}
+for (const r of results) {
+  const key = r.difficulty || 'medium'
+  if (!byDifficulty[key]) byDifficulty[key] = { total: 0, passed: 0, failed: 0, skipped: 0 }
+  byDifficulty[key].total += 1
+  if (r.pass) byDifficulty[key].passed += 1
+  else if (r.skipped) byDifficulty[key].skipped += 1
+  else byDifficulty[key].failed += 1
+}
 const summary = {
   datasetVersion: dataset.version,
   model,
@@ -226,11 +237,12 @@ const summary = {
   failed: results.length - passed - skipped,
   skipped,
   byCategory,
+  byDifficulty,
   results
 }
 const outDir = path.join(root, 'evaluation', 'reports')
 fs.mkdirSync(outDir, { recursive: true })
 const outFile = opt('--out', path.join(outDir, `${new Date().toISOString().replace(/[:.]/g, '-')}.json`))
 fs.writeFileSync(outFile, JSON.stringify(summary, null, 2) + '\n')
-console.log(`\n汇总：${passed}/${results.length} 通过，${summary.failed} 失败，${skipped} 跳过；报告：${outFile}`)
+console.log(`\n汇总：${passed}/${results.length} 通过，${summary.failed} 失败，${skipped} 跳过；分档：${Object.entries(byDifficulty).map(([k, v]) => `${k} ${v.passed}/${v.total}`).join('，')}；报告：${outFile}`)
 process.exit(summary.failed > 0 ? 1 : 0)
