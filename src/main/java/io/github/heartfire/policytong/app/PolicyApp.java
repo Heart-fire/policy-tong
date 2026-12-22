@@ -1,9 +1,11 @@
 package io.github.heartfire.policytong.app;
 
+import io.github.heartfire.policytong.policy.agent.AgentStep;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.retrieval.CitationCorrector;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import io.github.heartfire.policytong.policy.retrieval.PolicyResearchService;
+import io.github.heartfire.policytong.prompt.PromptRegistry;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
@@ -13,40 +15,21 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
 /** 根据模式加载对应 Skill；问答与深度分析只基于已入库知识库，写作模式不依赖检索。 */
 @Component
 public class PolicyApp {
-    private static final String ANSWER_SKILL = loadSkill("beijing-policy-answer");
-    private static final String ANALYSIS_SKILL = loadSkill("beijing-policy-analysis");
-    private static final String WRITING_SKILL = loadSkill("gongwen-writing");
-    private static final String CITATION_RULE = "引用规则：每个 [E#] 必须对应本次证据列表中同编号证据的正文，只写单个 [E#] 编号；"
-            + "输出前逐句核对引用与正文是否一致，找不到直接对应证据就说明资料未写明，不得硬挂编号；"
-            + "证据未明确写出的推论不得写成确定规则。";
-    private static final String EFFECTIVENESS_RULE = "时效判断规则：证据中的「时效标注（截至 基准日）」由库内收录的实施日期、废止日期与来源页面有效性标注计算。"
-            + "标注为已废止或尚未施行的文件不得作为当前可办理、可申领或继续享受的依据，只能用于说明历史规定或生效时间；"
-            + "标注为「" + io.github.heartfire.policytong.policy.retrieval.PolicyEffectiveness.Status.UNKNOWN.label() + "」时，"
-            + "不得根据发布日期、文号年份或常识推断其仍然有效或已经失效，回答该文件是否有效时须说明库内未收录明确时效信息、以官方原文或主管部门认定为准。";
+    private static final String QA_PROMPT = "system/qa";
+    private static final String RESEARCH_PROMPT = "system/research";
 
     private final ChatModel defaultModel;
     private final ChatMemory chatMemory;
     private final PolicyEvidenceService evidenceService;
     private final PolicyResearchService researchService;
-
-    private static String loadSkill(String name) {
-        try (InputStream input = PolicyApp.class.getResourceAsStream("/skills/" + name + "/SKILL.md")) {
-            if (input == null) throw new IllegalStateException("未找到流程：" + name);
-            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new IllegalStateException("无法读取流程：" + name, e);
-        }
-    }
 
     public record StreamEvent(String event, Object data) { }
 
@@ -55,7 +38,7 @@ public class PolicyApp {
         this.defaultModel = defaultModel;
         this.chatMemory = chatMemory;
         this.evidenceService = evidenceService;
-        this.researchService = new PolicyResearchService(evidenceService, loadSkill("beijing-policy-research-plan"));
+        this.researchService = new PolicyResearchService(evidenceService, PromptRegistry.text("system/research-plan"));
     }
 
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model) {
@@ -87,7 +70,7 @@ public class PolicyApp {
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
                                           ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
                                           java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
-        return streamWithEvidence(question, conversationId, model, memory, options, ANSWER_SKILL, false, asOf, scope, diagnosticsListener);
+        return streamWithEvidence(question, conversationId, model, memory, options, QA_PROMPT, false, asOf, scope, diagnosticsListener);
     }
 
     /** 深度分析：按证据缺口在已发布知识库内继续查证。 */
@@ -113,7 +96,7 @@ public class PolicyApp {
     public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
                                             ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
                                             java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
-        return streamWithEvidence(question, conversationId, model, memory, options, ANALYSIS_SKILL, true, asOf, scope, diagnosticsListener);
+        return streamWithEvidence(question, conversationId, model, memory, options, RESEARCH_PROMPT, true, asOf, scope, diagnosticsListener);
     }
 
     /** 公文写作：按公文写作 Skill 起草，不强制要求知识库命中证据。 */
@@ -129,13 +112,13 @@ public class PolicyApp {
     public Flux<StreamEvent> streamWriting(String question, String conversationId, ChatModel model,
                                            ChatMemory memory, ChatOptions options, String writingType) {
         return Flux.defer(() -> {
-            ChatClient client = client(model, memory, WRITING_SKILL);
+            String writingSystem = PromptRegistry.text("system/writing");
             String typeLine = writingType == null || writingType.isBlank()
                     ? ""
-                    : "\n本次指定文种/场景：" + writingType + "。请严格按该文种规范起草。";
-            String system = WRITING_SKILL + typeLine
-                    + "\n本次请求日期（北京时间）：" + today()
-                    + "\n本次未检索知识库证据；除用户提供的信息外，政策条款、数据、单位和文号不得编造，缺失项用【待补】标注。";
+                    : PromptRegistry.render("dynamic/writing-type", java.util.Map.of("writingType", writingType)) + "\n";
+            String system = writingSystem + "\n" + PromptRegistry.render("dynamic/writing",
+                    java.util.Map.of("writingTypeLine", typeLine, "asOf", today()));
+            ChatClient client = client(model, memory, system);
             var spec = client.prompt()
                     .system(system)
                     .user(question)
@@ -147,7 +130,7 @@ public class PolicyApp {
     }
 
     private Flux<StreamEvent> streamWithEvidence(String question, String conversationId, ChatModel model,
-                                                 ChatMemory memory, ChatOptions options, String skill,
+                                                 ChatMemory memory, ChatOptions options, String promptId,
                                                  boolean research, LocalDate asOf, KbScope scope,
                                                  java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
@@ -165,22 +148,23 @@ public class PolicyApp {
             LocalDate requestDate = asOf == null ? todayDate() : asOf;
             if (!research) {
                 var bundle = evidenceService.retrieveInScope(retrievalInput, requestDate, question, scope);
-                if (diagnosticsListener != null) diagnosticsListener.accept(bundle.diagnostics());
-                return answerWithEvidence(question, conversationId, model, memory, options, skill, bundle);
+                if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(bundle.diagnostics(), promptId));
+                return answerWithEvidence(question, conversationId, model, memory, options, promptId, bundle);
             }
             return researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
+                        case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
                         case PolicyResearchService.Result result -> {
-                            if (diagnosticsListener != null) diagnosticsListener.accept(result.bundle().diagnostics());
-                            yield answerWithEvidence(question, conversationId, model, memory, options, skill, result.bundle());
+                            if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(result.bundle().diagnostics(), promptId));
+                            yield answerWithEvidence(question, conversationId, model, memory, options, promptId, result.bundle());
                         }
                     });
         });
     }
 
     private Flux<StreamEvent> answerWithEvidence(String question, String conversationId, ChatModel model,
-                                                 ChatMemory memory, ChatOptions options, String skill,
+                                                 ChatMemory memory, ChatOptions options, String promptId,
                                                  PolicyEvidenceService.Bundle bundle) {
         var sources = bundle.evidence().stream().map(item -> {
             var source = new java.util.LinkedHashMap<String, Object>();
@@ -211,14 +195,63 @@ public class PolicyApp {
             return sourceEvent.concatWithValues(new StreamEvent(null,
                     "当前资料未找到足够依据，暂不能给出确定的政策条件或材料清单。请补充具体事项、地区和办理时间，或核对官方办事指南。"));
         }
-        ChatClient client = client(model, memory, skill);
+        boolean research = RESEARCH_PROMPT.equals(promptId);
+        Flux<StreamEvent> stepEvents;
+        if (research) {
+            // 深度思考路径步骤由研究阶段实时下发；回答前补充最终分析技能步骤。
+            AgentStep analysisSkill = AgentStep.completed(100, AgentStep.SKILL, "beijing-policy-analysis",
+                    "调用技能：政策深度分析", "基于已核对证据生成回答",
+                    "按政策分析技能整理条件、材料与风险并标注引用", 0L);
+            stepEvents = Flux.just(new StreamEvent("step", analysisSkill.toMap()));
+        } else {
+            Map<String, Object> diagnostics = bundle.diagnostics();
+            AgentStep answerSkill = AgentStep.completed(1, AgentStep.SKILL, "beijing-policy-answer",
+                    "调用技能：政策快速回答", "快速回答模式", "固定检索链路，不调用模型自主工具", 0L);
+            AgentStep retrieval = AgentStep.completed(2, AgentStep.RETRIEVAL, "knowledge_hybrid_search",
+                    "调用工具：知识库混合检索（固定链路）", String.valueOf(diagnostics.getOrDefault("rewrittenQuery", "")),
+                    retrievalSummary(bundle), diagnostics.get("retrievalMs") instanceof Number n ? n.longValue() : 0L);
+            stepEvents = Flux.just(new StreamEvent("step", answerSkill.toMap()), new StreamEvent("step", retrieval.toMap()));
+        }
+        String system = PromptRegistry.text(promptId) + "\n\n" + PromptRegistry.render("dynamic/evidence", java.util.Map.of(
+                "asOf", bundle.asOf().toString(),
+                "citationRule", PromptRegistry.text("rules/citation"),
+                "effectivenessRule", PromptRegistry.render("rules/effectiveness", java.util.Map.of(
+                        "unknownLabel", io.github.heartfire.policytong.policy.retrieval.PolicyEffectiveness.Status.UNKNOWN.label())),
+                "answerFormatRule", PromptRegistry.text("rules/answer-format"),
+                "evidence", bundle.context()));
+        ChatClient client = client(model, memory, system);
         var spec = client.prompt()
-                .system(skill + "\n本次请求日期（北京时间）：" + bundle.asOf() + "\n" + CITATION_RULE + "\n" + EFFECTIVENESS_RULE
-                        + "\n\n本次证据：\n" + bundle.context())
+                .system(system)
                 .user(question)
                 .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId));
         if (options != null) spec = spec.options(options);
-        return sourceEvent.concatWith(streamWithCitationCorrection(spec.stream().content(), bundle.evidence()));
+        Flux<StreamEvent> output = research ? stepEvents.concatWith(sourceEvent) : sourceEvent.concatWith(stepEvents);
+        return output.concatWith(streamWithCitationCorrection(spec.stream().content(), bundle.evidence()));
+    }
+
+    private static String retrievalSummary(PolicyEvidenceService.Bundle bundle) {
+        Map<String, Object> diagnostics = bundle.diagnostics();
+        return "改写查询「" + diagnostics.getOrDefault("rewrittenQuery", "") + "」；向量召回 "
+                + diagnostics.getOrDefault("vectorCount", 0) + " + "
+                + diagnostics.getOrDefault("originalVectorCount", 0) + " 条，关键词 "
+                + diagnostics.getOrDefault("keywordCount", 0) + " 条，扩展 "
+                + diagnostics.getOrDefault("expandedCount", 0) + " 条，证据 "
+                + bundle.evidence().size() + " 条";
+    }
+
+    private static java.util.Map<String, Object> withPromptVersions(java.util.Map<String, Object> diagnostics, String promptId) {
+        var merged = new java.util.LinkedHashMap<String, Object>(diagnostics == null ? java.util.Map.of() : diagnostics);
+        var versions = new java.util.LinkedHashMap<String, String>();
+        var ids = new java.util.ArrayList<String>();
+        ids.add(promptId);
+        ids.add("dynamic/evidence");
+        if (RESEARCH_PROMPT.equals(promptId)) ids.add("system/research-plan");
+        ids.add("rules/citation");
+        ids.add("rules/effectiveness");
+        ids.add("rules/answer-format");
+        for (String id : ids) versions.put(id, PromptRegistry.get(id).version());
+        merged.put("promptVersions", versions);
+        return merged;
     }
 
     /** 按句缓冲流式输出，对明显引错编号的句子做确定性修正后再下发。 */

@@ -47,7 +47,8 @@ public final class PolicyCorpusRepository {
             "/db/policy-corpus/V007__document_upload_tasks.sql",
             "/db/policy-corpus/V008__chunk_management.sql",
             "/db/policy-corpus/V009__observability_and_evaluation.sql",
-            "/db/policy-corpus/V010__keyword_trigram_index.sql"
+            "/db/policy-corpus/V010__keyword_trigram_index.sql",
+            "/db/policy-corpus/V011__qa_run_steps.sql"
     };
 
     /** 版本级元数据，来源于采集清单（v2）或附件继承；缺失字段为空的默认值，效力类别默认 UNKNOWN。 */

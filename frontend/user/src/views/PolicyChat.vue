@@ -282,15 +282,18 @@
             >
             <template v-else>
               <ResearchProgress
-                v-if="msg.researchSteps?.length"
-                :steps="msg.researchSteps"
+                v-if="msg.researchSteps?.length || msg.steps?.length"
+                :steps="msg.researchSteps || []"
+                :agent-steps="msg.steps || []"
                 :finished="msg.finished"
                 :stopped="msg.stopped"
                 :failed="Boolean(msg.error)"
+                :elapsed-seconds="msg.elapsedSeconds"
               />
               <div
                 v-if="msg.content"
                 class="markdown-body ai-bubble"
+                v-mermaid="msg.finished"
                 @click="openCitation($event, msg, index)"
                 v-html="
                   renderAnswer(
@@ -921,6 +924,7 @@
                   <template v-else>
                     <div
                       class="markdown-body ai-bubble"
+                      v-mermaid="true"
                       @click="openFavoriteCitation($event, message, index)"
                       v-html="
                         renderAnswer(
@@ -1437,6 +1441,7 @@ import {
 import EvidencePanel from '../components/EvidencePanel.vue'
 import ResearchProgress from '../components/ResearchProgress.vue'
 import { renderAnswer } from '../utils/markdown.js'
+import { vMermaid } from '../directives/mermaid.js'
 import { answerWithSources, citedSources } from '../utils/evidence.js'
 
 useHead({
@@ -2909,6 +2914,26 @@ const sendMessage = (repeat = false) => {
     eventSource === stream && chatId.value === requestChatId
   rememberTemporarySession()
 
+  stream.addEventListener('step', (event) => {
+    if (!isCurrent()) return
+    const message = messages.value[aiMessageIndex]
+    if (!message) return
+    let step
+    try {
+      step = JSON.parse(event.data)
+    } catch {
+      return
+    }
+    if (!step?.id || !step?.type) return
+    message.steps ||= []
+    const existingIndex = message.steps.findIndex((item) => item.id === step.id)
+    if (existingIndex >= 0) {
+      message.steps[existingIndex] = { ...message.steps[existingIndex], ...step }
+    } else {
+      message.steps.push(step)
+    }
+  })
+
   if (requestMode === 'research') {
     stream.addEventListener('research_step', (event) => {
       if (!isCurrent()) return
@@ -4108,6 +4133,23 @@ onBeforeUnmount(() => {
 }
 .markdown-body :deep(a:hover) {
   text-decoration: underline;
+}
+.markdown-body :deep(.mermaid-diagram) {
+  margin: 14px 0;
+  padding: 14px;
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+.markdown-body :deep(.mermaid-diagram svg) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+.markdown-body :deep(pre.mermaid-error) {
+  border: 1px dashed #f59e0b;
 }
 .markdown-body :deep(.evidence-citation) {
   display: inline-flex;

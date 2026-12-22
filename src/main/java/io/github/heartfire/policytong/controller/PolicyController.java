@@ -8,6 +8,7 @@ import io.github.heartfire.policytong.policy.auth.AuthPrincipal;
 import io.github.heartfire.policytong.policy.chat.PolicyChatService;
 import io.github.heartfire.policytong.policy.conversation.GuestChatMemory;
 import io.github.heartfire.policytong.policy.conversation.GuestConversationIdentity;
+import io.github.heartfire.policytong.policy.kb.AgentStepRepository;
 import io.github.heartfire.policytong.policy.kb.KbAccessService;
 import io.github.heartfire.policytong.policy.kb.KbException;
 import io.github.heartfire.policytong.policy.kb.KbScope;
@@ -62,13 +63,14 @@ public class PolicyController {
     private final InputGuard guard;
     private final KbAccessService kbAccess;
     private final QaMetricsRepository metricsRepository;
+    private final AgentStepRepository stepRepository;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
 
     public PolicyController(PolicyApp policyApp, SseRunCoordinator runs,
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard) {
-        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null);
+        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null);
     }
 
     @Autowired
@@ -76,12 +78,14 @@ public class PolicyController {
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard,
-                            KbAccessService kbAccess, QaMetricsRepository metricsRepository) {
+                            KbAccessService kbAccess, QaMetricsRepository metricsRepository,
+                            AgentStepRepository stepRepository) {
         this.policyApp = policyApp; this.runs = runs;
         this.modelRegistry = modelRegistry; this.writingTypeCatalog = writingTypeCatalog;
         this.chatService = chatService; this.guard = guard.getIfAvailable();
         this.kbAccess = kbAccess;
         this.metricsRepository = metricsRepository;
+        this.stepRepository = stepRepository;
     }
 
     @GetMapping("/models")
@@ -165,6 +169,9 @@ public class PolicyController {
                 context.emit(event.event(), event.data());
                 if ("sources".equals(event.event()) && event.data() instanceof List<?> list) {
                     sourcesRef.set((List<Object>) list);
+                } else if ("step".equals(event.event()) && event.data() instanceof Map<?, ?> step && stepRepository != null) {
+                    @SuppressWarnings("unchecked") Map<String, Object> stepMap = (Map<String, Object>) step;
+                    stepRepository.upsert(context.runId(), rawChatId, userId, mode, stepMap);
                 } else if (event.event() == null && event.data() != null) {
                     String chunk = event.data().toString();
                     answer.append(chunk);

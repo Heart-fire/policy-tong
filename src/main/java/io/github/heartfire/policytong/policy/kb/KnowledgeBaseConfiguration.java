@@ -53,6 +53,11 @@ public class KnowledgeBaseConfiguration {
     }
 
     @Bean
+    AgentStepRepository agentStepRepository(DataSource dataSource) {
+        return new AgentStepRepository(dataSource::getConnection);
+    }
+
+    @Bean
     ChunkManagementService chunkManagementService(
             KbAccessService access,
             DocumentChunkRepository chunks,
