@@ -20,7 +20,7 @@ import java.util.Locale;
 import java.util.concurrent.CancellationException;
 import java.util.stream.Collectors;
 
-/** 受控 ReAct 循环（Reason → Act → Observe）：在已发布知识库内按证据缺口调用 search_knowledge 补查，最多 3 轮，最后统一整理引用。 */
+/** 在已发布知识库内按证据缺口补查，最后统一整理引用。 */
 public final class PolicyResearchService {
     private static final int MAX_ROUNDS = 3;
     private static final int MAX_QUERY_LENGTH = 200;
@@ -56,7 +56,7 @@ public final class PolicyResearchService {
             checkActive(sink);
             sink.next(new Step("SEARCHING", 1, 0, List.of(), null, null));
             sink.next(new Trace(AgentStep.completed(sequence.incrementAndGet(), AgentStep.SKILL,
-                    "beijing-policy-research-plan", "加载技能：深度研究规划", "ReAct Agent（深度思考）",
+                    "beijing-policy-research-plan", "加载技能：深度研究规划", "深度思考",
                     "按证据缺口在已授权知识库内补查，最多 3 轮", 0L)));
             long initialSearchStarted = System.nanoTime();
             AgentStep initialTool = AgentStep.running(sequence.incrementAndGet(), AgentStep.TOOL, "search_knowledge",
