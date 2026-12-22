@@ -1466,7 +1466,7 @@ const isFavoritesRoute = computed(() => route.name === 'Favorites')
 
 const chatModes = [
   { value: 'qa', label: '快速回答', description: '基于知识库快速作答', icon: Lightning },
-  { value: 'research', label: '深度思考', description: '按证据缺口多轮查证库内政策', icon: Aim }
+  { value: 'research', label: '深度思考', description: 'ReAct Agent：规划 → 调用工具 → 整合证据', icon: Aim }
 ]
 const writingMode = {
   value: 'writing',
