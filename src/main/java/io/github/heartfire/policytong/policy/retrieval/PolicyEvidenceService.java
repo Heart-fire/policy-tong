@@ -125,6 +125,7 @@ public class PolicyEvidenceService {
         long started = System.nanoTime();
         var search = search(originalQuestion, limit, scope);
         Map<String, Object> diagnostics = new java.util.LinkedHashMap<>(search.diagnostics());
+        diagnostics.put("rewriteMs", search.diagnostics().getOrDefault("rewriteMs", 0L));
         diagnostics.put("rewrittenQuery", search.query());
         diagnostics.put("rewriteChanged", !java.util.Objects.equals(search.query(), originalQuestion));
         diagnostics.put("districtScope", requestedDistrict == null ? "all" : requestedDistrict);
@@ -149,14 +150,36 @@ public class PolicyEvidenceService {
         return search(originalQuestion, limit, KbScope.defaultPolicy());
     }
 
+    private static final java.util.concurrent.ExecutorService REWRITE_EXECUTOR =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "policy-query-rewrite");
+                t.setDaemon(true);
+                return t;
+            });
+
     SearchResult search(String originalQuestion, int limit, KbScope scope) {
-        String query;
-        try { query = rewriter.doQueryRewrite(originalQuestion); }
-        catch (RuntimeException e) { query = originalQuestion; }
+        long rewriteStarted = System.nanoTime();
+        String query = originalQuestion;
+        boolean rewriteTimedOut = false;
+        try {
+            query = java.util.concurrent.CompletableFuture
+                    .supplyAsync(() -> rewriter.doQueryRewrite(originalQuestion), REWRITE_EXECUTOR)
+                    .get(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            rewriteTimedOut = true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            query = originalQuestion;
+        }
+        long rewriteMs = (System.nanoTime() - rewriteStarted) / 1_000_000;
         if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
         if (query == null || query.isBlank()) query = originalQuestion;
         var detailed = searchDetailedDocs(query, originalQuestion, limit, scope);
-        return new SearchResult(query, detailed.documents(), detailed.diagnostics());
+        Map<String, Object> diagnostics = new java.util.LinkedHashMap<>(detailed.diagnostics());
+        diagnostics.put("rewriteMs", rewriteMs);
+        diagnostics.put("rewriteTimedOut", rewriteTimedOut);
+        return new SearchResult(query, detailed.documents(), Map.copyOf(diagnostics));
     }
 
     List<Document> searchDocuments(String query, String originalQuestion, int limit) {

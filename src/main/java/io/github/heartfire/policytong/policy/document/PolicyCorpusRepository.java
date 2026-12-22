@@ -17,6 +17,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,7 +46,8 @@ public final class PolicyCorpusRepository {
             "/db/policy-corpus/V006__knowledge_base.sql",
             "/db/policy-corpus/V007__document_upload_tasks.sql",
             "/db/policy-corpus/V008__chunk_management.sql",
-            "/db/policy-corpus/V009__observability_and_evaluation.sql"
+            "/db/policy-corpus/V009__observability_and_evaluation.sql",
+            "/db/policy-corpus/V010__keyword_trigram_index.sql"
     };
 
     /** 版本级元数据，来源于采集清单（v2）或附件继承；缺失字段为空的默认值，效力类别默认 UNKNOWN。 */
@@ -846,198 +848,87 @@ public final class PolicyCorpusRepository {
     }
 
     public List<Document> searchKeywords(Profile profile, String[] terms, int limit, KbScope scope) throws SQLException {
-        if (terms.length == 0) return List.of();
-        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
-        try (var connection = connections.open(); var statement = connection.prepareStatement("""
-                WITH terms(term) AS (
-                    SELECT DISTINCT lower(t) FROM unnest(?::text[]) AS t
-                ),
-                visible AS (
-                    SELECT c.id,c.version_id,c.text,c.location,c.ordinal,
-                           CASE WHEN att.id IS NULL THEN v.title
-                                ELSE att.parent_title || ' 附件：' || COALESCE(NULLIF(att.anchor_text, ''),
-                                     regexp_replace(split_part(att.attachment_url, '?', 1), '^.*/', ''))
-                           END AS title,
-                           i.document_id,s.id AS capture_id,
-                           COALESCE(att.attachment_url, s.manifest_entry->>'final_url', s.url) AS url,
-                           COALESCE(att.attachment_raw_path, s.manifest_entry->>'raw_path', s.manifest_entry->'raw_page'->>'raw_path') AS raw_path,
-                           COALESCE(att.attachment_raw_sha256, s.manifest_entry->>'raw_sha256', s.manifest_entry->'raw_page'->>'raw_sha256') AS raw_sha256,
-                           COALESCE(s.manifest_entry->>'published_at_raw', s.manifest_entry->>'publish_time') AS published_at,
-                           CASE WHEN att.id IS NULL THEN m.document_no ELSE v.document_no END AS document_no,
-                           m.issuing_organs::text AS issuing_organs,
-                           m.region,
-                           m.category,
-                           m.written_date::text AS written_date,
-                           m.publish_date::text AS publish_date,
-                           m.implementation_date::text AS implementation_date,
-                           m.abolition_date::text AS abolition_date,
-                           m.validity_status,
-                           m.validity_raw,
-                           lower(c.text) AS body
-                    FROM policy_corpus.t_document_index i
-                    JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id AND doc.kb_id = ANY(?::uuid[])
-                    JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
-                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id AND c.is_enabled=TRUE
-                    JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
-                    LEFT JOIN LATERAL (
-                        SELECT a.id, a.attachment_url, a.anchor_text, a.raw_path AS attachment_raw_path,
-                               a.raw_sha256 AS attachment_raw_sha256, pv.title AS parent_title, pi.metadata_id AS parent_metadata_id
-                        FROM policy_corpus.t_policy_attachment a
-                        JOIN policy_corpus.t_document_index pi ON pi.document_id=a.parent_document_id
-                          AND pi.profile_id=i.profile_id AND pi.version_id=a.parent_version_id
-                        JOIN policy_corpus.t_policy_version pv ON pv.id=a.parent_version_id
-                        WHERE a.document_id=i.document_id AND a.version_id=i.version_id AND a.status='INDEXED'
-                        ORDER BY a.observed_at DESC, a.id LIMIT 1
-                    ) att ON TRUE
-                    LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
-                    JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
-                    WHERE i.profile_id=?
-                      AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
-                           OR att.id IS NOT NULL)
-                ),
-                totals AS (
-                    SELECT count(*)::double precision AS total FROM visible
-                ),
-                term_df AS (
-                    SELECT t.term, count(v.id) AS df
-                    FROM terms t LEFT JOIN visible v ON strpos(v.body, t.term) > 0
-                    GROUP BY t.term
-                ),
-                matches AS (
-                    SELECT v.id, v.ordinal, v.text,
-                           sum(ln(1.0 + totals.total / (1.0 + d.df))) AS score,
-                           count(*) AS hits
-                    FROM terms t
-                    JOIN term_df d ON d.term=t.term
-                    JOIN visible v ON strpos(v.body, t.term) > 0
-                    CROSS JOIN totals
-                    GROUP BY v.id, v.ordinal, v.text, totals.total
-                )
-                SELECT v.id,v.version_id,v.text,v.location,v.title,v.document_id,v.capture_id,
-                       v.url,v.raw_path,v.raw_sha256,v.published_at,
-                       v.document_no,v.issuing_organs,v.region,v.category,v.written_date,v.publish_date,
-                       v.implementation_date,v.abolition_date,v.validity_status,v.validity_raw
-                FROM matches m JOIN visible v ON v.id=m.id
-                ORDER BY m.score DESC, m.hits DESC, octet_length(v.text) ASC, v.ordinal ASC, v.id ASC
-                LIMIT ?
-                """)) {
-            statement.setArray(1, connection.createArrayOf("text", terms));
-            statement.setArray(2, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
-            statement.setString(3, profile.id()); statement.setInt(4, limit);
-            List<Document> documents = new ArrayList<>();
-            try (var result = statement.executeQuery()) {
-                while (result.next()) documents.add(evidenceDocument(result, profile));
-            }
-            return documents;
+        if (terms == null || terms.length == 0) return List.of();
+        List<String> candidates = new ArrayList<>();
+        for (String term : terms) {
+            if (term == null) continue;
+            String value = term.trim().toLowerCase(Locale.ROOT);
+            if (value.length() >= 3) candidates.add(value);
         }
+        return searchKeywords(profile, terms, candidates.toArray(String[]::new), limit, scope);
     }
 
-    public List<Document> expandSections(Profile profile, List<Document> ranked, int maximum) throws SQLException {
-        return expandSections(profile, ranked, maximum, false);
-    }
-
-    /** 按“第X条”边界补齐条款；includeBoundaries 为 true 时再补每份命中版本的版头前 2 片段与版记末 2 片段。 */
-    public List<Document> expandSections(Profile profile, List<Document> ranked, int maximum, boolean includeBoundaries) throws SQLException {
-        return expandSections(profile, ranked, maximum, includeBoundaries, false);
-    }
-
-    /** includeNeighborClauses 为 true 时额外补命中条款相邻的上一条/下一条，避免资金标准等相邻条款漏召回。 */
-    public List<Document> expandSections(Profile profile, List<Document> ranked, int maximum, boolean includeBoundaries,
-                                         boolean includeNeighborClauses) throws SQLException {
-        var expanded = new LinkedHashMap<String, Document>();
-        ranked.forEach(document -> expanded.put(document.getId(), document));
-        try (var connection = connections.open()) {
-            try (var statement = connection.prepareStatement("""
-                    SELECT c.id,c.version_id,c.text,c.location,
-                           CASE WHEN att.id IS NULL THEN v.title
-                                ELSE att.parent_title || ' 附件：' || COALESCE(NULLIF(att.anchor_text, ''),
-                                     regexp_replace(split_part(att.attachment_url, '?', 1), '^.*/', ''))
-                           END AS title,
-                           i.document_id,s.id AS capture_id,
-                           COALESCE(att.attachment_url, s.manifest_entry->>'final_url', s.url) AS url,
-                           COALESCE(att.attachment_raw_path, s.manifest_entry->>'raw_path', s.manifest_entry->'raw_page'->>'raw_path') AS raw_path,
-                           COALESCE(att.attachment_raw_sha256, s.manifest_entry->>'raw_sha256', s.manifest_entry->'raw_page'->>'raw_sha256') AS raw_sha256,
-                           COALESCE(s.manifest_entry->>'published_at_raw', s.manifest_entry->>'publish_time') AS published_at,
-                           CASE WHEN att.id IS NULL THEN m.document_no ELSE v.document_no END AS document_no,
-                           m.issuing_organs::text AS issuing_organs,
-                           m.region,
-                           m.category,
-                           m.written_date::text AS written_date,
-                           m.publish_date::text AS publish_date,
-                           m.implementation_date::text AS implementation_date,
-                           m.abolition_date::text AS abolition_date,
-                           m.validity_status,
-                           m.validity_raw
-                    FROM policy_corpus.t_document_index i
-                    JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
-                    JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
-                    LEFT JOIN LATERAL (
-                        SELECT a.id, a.attachment_url, a.anchor_text, a.raw_path AS attachment_raw_path,
-                               a.raw_sha256 AS attachment_raw_sha256, pv.title AS parent_title, pi.metadata_id AS parent_metadata_id
-                        FROM policy_corpus.t_policy_attachment a
-                        JOIN policy_corpus.t_document_index pi ON pi.document_id=a.parent_document_id
-                          AND pi.profile_id=i.profile_id AND pi.version_id=a.parent_version_id
-                        JOIN policy_corpus.t_policy_version pv ON pv.id=a.parent_version_id
-                        WHERE a.document_id=i.document_id AND a.version_id=i.version_id AND a.status='INDEXED'
-                        ORDER BY a.observed_at DESC, a.id LIMIT 1
-                    ) att ON TRUE
-                    LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
-                    JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
-                    JOIN policy_corpus.t_policy_chunk seed ON seed.version_id=i.version_id AND seed.id=?
-                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=seed.version_id AND c.is_enabled=TRUE
-                    WHERE i.profile_id=?
-                      AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
-                           OR att.id IS NOT NULL)
-                      AND (
-                        (c.ordinal>=COALESCE(
-                          (SELECT max(h.ordinal) FROM policy_corpus.t_policy_chunk h WHERE h.version_id=seed.version_id
-                           AND h.ordinal<=seed.ordinal AND h.text ~ '^第[一二三四五六七八九十百0-9]+条'),seed.ordinal)
-                         AND c.ordinal<COALESCE(
-                          (SELECT min(h.ordinal) FROM policy_corpus.t_policy_chunk h WHERE h.version_id=seed.version_id
-                           AND h.ordinal>seed.ordinal AND h.text ~ '^第[一二三四五六七八九十百0-9]+条'),seed.ordinal+1))
-                        OR (
-                          (SELECT count(*) FROM policy_corpus.t_policy_chunk sc WHERE sc.version_id=seed.version_id) <= 10
-                          AND NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_chunk sn WHERE sn.version_id=seed.version_id
-                                          AND sn.text ~ '^第[一二三四五六七八九十百0-9]+条')
-                        )
-                        OR (? AND (c.ordinal=seed.ordinal-1 OR c.ordinal=seed.ordinal+1)
-                            AND c.text ~ '^第[一二三四五六七八九十百0-9]+条')
-                      )
-                    ORDER BY c.ordinal LIMIT 12
-                    """)) {
-                for (Document document : ranked) {
-                    if (expanded.size() >= maximum) break;
-                    statement.setObject(1, UUID.fromString(document.getId())); statement.setString(2, profile.id());
-                    statement.setBoolean(3, includeNeighborClauses);
-                    try (var result = statement.executeQuery()) {
-                        while (result.next() && expanded.size() < maximum) {
-                            Document sibling = evidenceDocument(result, profile);
-                            expanded.putIfAbsent(sibling.getId(), sibling);
-                        }
-                    }
-                }
+    /**
+     * @param terms          全部打分关键词（含 2 字词/泛词）
+     * @param candidateTerms 仅用于候选召回的 3 字以上关键词；为空时退回使用全部关键词
+     */
+    public List<Document> searchKeywords(Profile profile, String[] terms, String[] candidateTerms,
+                                         int limit, KbScope scope) throws SQLException {
+        if (terms == null || terms.length == 0) return List.of();
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
+        List<String> normalized = new ArrayList<>();
+        for (String term : terms) {
+            if (term == null) continue;
+            String value = term.trim().toLowerCase(Locale.ROOT);
+            if (!value.isEmpty()) normalized.add(value);
+        }
+        if (normalized.isEmpty()) return List.of();
+        LinkedHashSet<String> patternTerms = new LinkedHashSet<>();
+        if (candidateTerms != null) {
+            for (String term : candidateTerms) {
+                if (term == null) continue;
+                String value = term.trim().toLowerCase(Locale.ROOT);
+                if (!value.isEmpty()) patternTerms.add(value);
             }
-            var referencedVersions = new java.util.HashSet<String>();
-            try (var reference = connection.prepareStatement("""
-                    WITH target(id) AS (SELECT ?::uuid AS id),
-                    arts AS (
-                        SELECT c.ordinal AS start_ord
-                        FROM policy_corpus.t_policy_chunk c
-                        WHERE c.version_id=(SELECT id FROM target) AND c.text ~ '^第[一二三四五六七八九十百0-9]+条'
+        }
+        if (patternTerms.isEmpty()) patternTerms.addAll(normalized);
+        try (var connection = connections.open()) {
+            verifyProfile(connection, profile);
+            double total = countVisibleChunks(connection, profile, scope);
+            if (total <= 0) return List.of();
+            StringBuilder likeClause = new StringBuilder();
+            List<String> patterns = new ArrayList<>();
+            for (String term : patternTerms) {
+                if (likeClause.length() > 0) likeClause.append(" OR ");
+                likeClause.append("lower(c.text) LIKE ?");
+                patterns.add("%" + escapeLike(term) + "%");
+            }
+            if (patterns.isEmpty()) return List.of();
+            String sql = """
+                    WITH terms(term) AS (
+                        SELECT DISTINCT t FROM unnest(?::text[]) AS t
                     ),
-                    bounds AS (
-                        SELECT start_ord, COALESCE(LEAD(start_ord) OVER (ORDER BY start_ord), 2147483647) AS end_ord FROM arts
+                    candidates AS (
+                        SELECT c.id, c.version_id, c.ordinal, c.text, lower(c.text) AS body
+                        FROM policy_corpus.t_document_index i
+                        JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id AND doc.kb_id = ANY(?::uuid[])
+                        JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
+                        JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id AND c.is_enabled=TRUE
+                        WHERE i.profile_id=?
+                          AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
+                               OR EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax
+                                          WHERE ax.document_id=i.document_id AND ax.version_id=i.version_id AND ax.status='INDEXED'))
+                          AND (%s)
                     ),
-                    numbered AS (
-                        SELECT b.start_ord, b.end_ord, LAG(b.start_ord) OVER (ORDER BY b.start_ord) AS prev_start FROM bounds b
+                    term_df AS (
+                        SELECT t.term, count(ca.id) AS df
+                        FROM terms t JOIN candidates ca ON strpos(ca.body, t.term) > 0
+                        GROUP BY t.term
                     ),
-                    ref AS (
-                        SELECT n.start_ord, n.prev_start
-                        FROM numbered n
-                        WHERE EXISTS (
-                            SELECT 1 FROM policy_corpus.t_policy_chunk c
-                            WHERE c.version_id=(SELECT id FROM target) AND c.ordinal>=n.start_ord AND c.ordinal<n.end_ord
-                              AND c.text ~ '上述人员|前款')
+                    matches AS (
+                        SELECT ca.id, ca.ordinal, ca.text,
+                               sum(ln(1.0 + ?::double precision / (1.0 + d.df))) AS score,
+                               count(*) AS hits
+                        FROM terms t
+                        JOIN term_df d ON d.term=t.term
+                        JOIN candidates ca ON strpos(ca.body, t.term) > 0
+                        GROUP BY ca.id, ca.ordinal, ca.text
+                    ),
+                    top AS (
+                        SELECT mm.id, mm.score, mm.hits
+                        FROM matches mm
+                        ORDER BY mm.score DESC, mm.hits DESC, octet_length(mm.text) ASC, mm.ordinal ASC, mm.id ASC
+                        LIMIT ?
                     )
                     SELECT c.id,c.version_id,c.text,c.location,
                            CASE WHEN att.id IS NULL THEN v.title
@@ -1059,11 +950,10 @@ public final class PolicyCorpusRepository {
                            m.abolition_date::text AS abolition_date,
                            m.validity_status,
                            m.validity_raw
-                    FROM ref r
-                    JOIN bounds pb ON pb.start_ord=r.prev_start
-                    JOIN policy_corpus.t_policy_chunk c ON c.version_id=(SELECT id FROM target) AND c.is_enabled=TRUE AND c.ordinal>=pb.start_ord AND c.ordinal<pb.end_ord
+                    FROM top t
+                    JOIN policy_corpus.t_policy_chunk c ON c.id=t.id
                     JOIN policy_corpus.t_document_index i ON i.version_id=c.version_id AND i.profile_id=?
-                    JOIN policy_corpus.t_policy_version v ON v.id=c.version_id
+                    JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
                     JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
                     LEFT JOIN LATERAL (
                         SELECT a.id, a.attachment_url, a.anchor_text, a.raw_path AS attachment_raw_path,
@@ -1077,86 +967,340 @@ public final class PolicyCorpusRepository {
                     ) att ON TRUE
                     LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
                     JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
-                    WHERE r.prev_start IS NOT NULL
-                      AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
-                           OR att.id IS NOT NULL)
-                    ORDER BY c.ordinal LIMIT 12
-                    """)) {
+                    ORDER BY t.score DESC, t.hits DESC, octet_length(c.text) ASC, c.ordinal ASC, c.id ASC
+                    LIMIT ?
+                    """.formatted(likeClause);
+            try (var statement = connection.prepareStatement(sql)) {
+                int index = 1;
+                statement.setArray(index++, connection.createArrayOf("text", normalized.toArray(String[]::new)));
+                statement.setArray(index++, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
+                statement.setString(index++, profile.id());
+                for (String pattern : patterns) statement.setString(index++, pattern);
+                statement.setDouble(index++, total);
+                statement.setInt(index++, limit);
+                statement.setString(index++, profile.id());
+                statement.setInt(index++, limit);
+                List<Document> documents = new ArrayList<>();
+                try (var result = statement.executeQuery()) {
+                    while (result.next()) documents.add(evidenceDocument(result, profile));
+                }
+                return documents;
+            }
+        }
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static double countVisibleChunks(Connection connection, Profile profile, KbScope scope) throws SQLException {
+        try (var statement = connection.prepareStatement("""
+                SELECT count(*)
+                FROM policy_corpus.t_document_index i
+                JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id AND doc.kb_id = ANY(?::uuid[])
+                JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id AND c.is_enabled=TRUE
+                WHERE i.profile_id=?
+                  AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
+                       OR EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax
+                                  WHERE ax.document_id=i.document_id AND ax.version_id=i.version_id AND ax.status='INDEXED'))
+                """)) {
+            statement.setArray(1, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
+            statement.setString(2, profile.id());
+            try (var result = statement.executeQuery()) {
+                result.next();
+                return result.getDouble(1);
+            }
+        }
+    }
+
+    public List<Document> expandSections(Profile profile, List<Document> ranked, int maximum) throws SQLException {
+        return expandSections(profile, ranked, maximum, false);
+    }
+
+    /** 按“第X条”边界补齐条款；includeBoundaries 为 true 时再补每份命中版本的版头前 2 片段与版记末 2 片段。 */
+    public List<Document> expandSections(Profile profile, List<Document> ranked, int maximum, boolean includeBoundaries) throws SQLException {
+        return expandSections(profile, ranked, maximum, includeBoundaries, false);
+    }
+
+    /** includeNeighborClauses 为 true 时额外补命中条款相邻的上一条/下一条，避免资金标准等相邻条款漏召回。 */
+    public List<Document> expandSections(Profile profile, List<Document> ranked, int maximum, boolean includeBoundaries,
+                                         boolean includeNeighborClauses) throws SQLException {
+        var expanded = new LinkedHashMap<String, Document>();
+        ranked.forEach(document -> expanded.put(document.getId(), document));
+        if (ranked.isEmpty() || expanded.size() >= maximum) return List.copyOf(expanded.values());
+        try (var connection = connections.open()) {
+            if (expanded.size() < maximum) {
+                List<UUID> seedIds = new ArrayList<>();
                 for (Document document : ranked) {
-                    if (expanded.size() >= maximum) break;
-                    Object versionId = document.getMetadata().get("version_id");
-                    if (versionId == null || !referencedVersions.add(versionId.toString())) continue;
-                    reference.setString(1, versionId.toString()); reference.setString(2, profile.id());
-                    try (var result = reference.executeQuery()) {
-                        while (result.next() && expanded.size() < maximum) {
-                            Document clause = evidenceDocument(result, profile);
-                            expanded.putIfAbsent(clause.getId(), clause);
-                        }
+                    try { seedIds.add(UUID.fromString(document.getId())); }
+                    catch (IllegalArgumentException ignored) { }
+                }
+                if (!seedIds.isEmpty()) {
+                    Map<String, List<String>> candidates = clauseExpansionIds(connection, profile, seedIds, includeNeighborClauses);
+                    Map<String, Document> loaded = loadEvidence(connection, profile, collectIds(candidates));
+                    for (Document document : ranked) {
+                        addExpanded(expanded, candidates.get(document.getId()), loaded, maximum);
                     }
                 }
             }
-            if (includeBoundaries) {
-                var seenVersions = new java.util.HashSet<String>();
-                try (var boundary = connection.prepareStatement("""
-                        SELECT c.id,c.version_id,c.text,c.location,
-                               CASE WHEN att.id IS NULL THEN v.title
-                                    ELSE att.parent_title || ' 附件：' || COALESCE(NULLIF(att.anchor_text, ''),
-                                         regexp_replace(split_part(att.attachment_url, '?', 1), '^.*/', ''))
-                               END AS title,
-                               i.document_id,s.id AS capture_id,
-                               COALESCE(att.attachment_url, s.manifest_entry->>'final_url', s.url) AS url,
-                               COALESCE(att.attachment_raw_path, s.manifest_entry->>'raw_path', s.manifest_entry->'raw_page'->>'raw_path') AS raw_path,
-                               COALESCE(att.attachment_raw_sha256, s.manifest_entry->>'raw_sha256', s.manifest_entry->'raw_page'->>'raw_sha256') AS raw_sha256,
-                               COALESCE(s.manifest_entry->>'published_at_raw', s.manifest_entry->>'publish_time') AS published_at,
-                               CASE WHEN att.id IS NULL THEN m.document_no ELSE v.document_no END AS document_no,
-                               m.issuing_organs::text AS issuing_organs,
-                               m.region,
-                               m.category,
-                               m.written_date::text AS written_date,
-                               m.publish_date::text AS publish_date,
-                               m.implementation_date::text AS implementation_date,
-                               m.abolition_date::text AS abolition_date,
-                               m.validity_status,
-                               m.validity_raw
-                        FROM policy_corpus.t_policy_chunk c
-                        JOIN policy_corpus.t_policy_version v ON v.id=c.version_id AND c.is_enabled=TRUE
-                        JOIN policy_corpus.t_document_index i ON i.version_id=v.id AND i.profile_id=?
-                        JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
-                        LEFT JOIN LATERAL (
-                            SELECT a.id, a.attachment_url, a.anchor_text, a.raw_path AS attachment_raw_path,
-                                   a.raw_sha256 AS attachment_raw_sha256, pv.title AS parent_title, pi.metadata_id AS parent_metadata_id
-                            FROM policy_corpus.t_policy_attachment a
-                            JOIN policy_corpus.t_document_index pi ON pi.document_id=a.parent_document_id
-                              AND pi.profile_id=i.profile_id AND pi.version_id=a.parent_version_id
-                            JOIN policy_corpus.t_policy_version pv ON pv.id=a.parent_version_id
-                            WHERE a.document_id=i.document_id AND a.version_id=i.version_id AND a.status='INDEXED'
-                            ORDER BY a.observed_at DESC, a.id LIMIT 1
-                        ) att ON TRUE
-                        LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
-                        JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
-                        WHERE v.id=?
-                          AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
-                               OR att.id IS NOT NULL)
-                          AND (c.ordinal<=1 OR c.ordinal>=GREATEST(0,
-                               (SELECT max(t.ordinal)-1 FROM policy_corpus.t_policy_chunk t WHERE t.version_id=c.version_id)))
-                        ORDER BY c.ordinal LIMIT 4
-                        """)) {
+            if (expanded.size() < maximum) {
+                List<UUID> versions = versionIds(ranked);
+                if (!versions.isEmpty()) {
+                    Map<String, List<String>> candidates = referenceExpansionIds(connection, versions);
+                    Map<String, Document> loaded = loadEvidence(connection, profile, collectIds(candidates));
+                    var seenVersions = new java.util.HashSet<String>();
                     for (Document document : ranked) {
                         if (expanded.size() >= maximum) break;
-                        Object versionId = document.getMetadata().get("version_id");
-                        if (versionId == null || !seenVersions.add(versionId.toString())) continue;
-                        boundary.setString(1, profile.id()); boundary.setObject(2, UUID.fromString(versionId.toString()));
-                        try (var result = boundary.executeQuery()) {
-                            while (result.next() && expanded.size() < maximum) {
-                                Document edge = evidenceDocument(result, profile);
-                                expanded.putIfAbsent(edge.getId(), edge);
-                            }
-                        }
+                        String versionId = stringMetadata(document, "version_id");
+                        if (versionId == null || !seenVersions.add(versionId)) continue;
+                        addExpanded(expanded, candidates.get(versionId), loaded, maximum);
+                    }
+                }
+            }
+            if (includeBoundaries && expanded.size() < maximum) {
+                List<UUID> versions = versionIds(ranked);
+                if (!versions.isEmpty()) {
+                    Map<String, List<String>> candidates = boundaryExpansionIds(connection, versions);
+                    Map<String, Document> loaded = loadEvidence(connection, profile, collectIds(candidates));
+                    var seenVersions = new java.util.HashSet<String>();
+                    for (Document document : ranked) {
+                        if (expanded.size() >= maximum) break;
+                        String versionId = stringMetadata(document, "version_id");
+                        if (versionId == null || !seenVersions.add(versionId)) continue;
+                        addExpanded(expanded, candidates.get(versionId), loaded, maximum);
                     }
                 }
             }
         }
         return List.copyOf(expanded.values());
+    }
+
+    private static String stringMetadata(Document document, String key) {
+        Object value = document.getMetadata().get(key);
+        return value == null || value.toString().isBlank() ? null : value.toString();
+    }
+
+    private static List<UUID> versionIds(List<Document> ranked) {
+        var ids = new java.util.LinkedHashSet<UUID>();
+        for (Document document : ranked) {
+            String value = stringMetadata(document, "version_id");
+            if (value == null) continue;
+            try { ids.add(UUID.fromString(value)); }
+            catch (IllegalArgumentException ignored) { }
+        }
+        return List.copyOf(ids);
+    }
+
+    private static List<UUID> collectIds(Map<String, List<String>> candidates) {
+        var ids = new java.util.LinkedHashSet<UUID>();
+        for (List<String> values : candidates.values()) {
+            for (String value : values) {
+                try { ids.add(UUID.fromString(value)); }
+                catch (IllegalArgumentException ignored) { }
+            }
+        }
+        return List.copyOf(ids);
+    }
+
+    private static void addExpanded(LinkedHashMap<String, Document> expanded, List<String> ids,
+                                    Map<String, Document> loaded, int maximum) {
+        if (ids == null) return;
+        for (String id : ids) {
+            if (expanded.size() >= maximum) return;
+            Document document = loaded.get(id);
+            if (document != null) expanded.putIfAbsent(id, document);
+        }
+    }
+
+    private static Map<String, List<String>> clauseExpansionIds(Connection connection, Profile profile,
+                                                                 List<UUID> seedIds, boolean includeNeighborClauses) throws SQLException {
+        String sql = """
+                WITH seeds AS (
+                    SELECT s.id, s.ord, c.version_id, c.ordinal
+                    FROM unnest(?::uuid[]) WITH ORDINALITY AS s(id, ord)
+                    JOIN policy_corpus.t_policy_chunk c ON c.id = s.id
+                    JOIN policy_corpus.t_document_index i ON i.version_id = c.version_id AND i.profile_id = ?
+                ),
+                ranges AS (
+                    SELECT s.id, s.ord, s.version_id, s.ordinal,
+                           COALESCE((SELECT max(h.ordinal) FROM policy_corpus.t_policy_chunk h
+                                     WHERE h.version_id=s.version_id AND h.ordinal<=s.ordinal
+                                       AND h.text ~ '^第[一二三四五六七八九十百0-9]+条'), s.ordinal) AS start_ord,
+                           COALESCE((SELECT min(h.ordinal) FROM policy_corpus.t_policy_chunk h
+                                     WHERE h.version_id=s.version_id AND h.ordinal>s.ordinal
+                                       AND h.text ~ '^第[一二三四五六七八九十百0-9]+条'), s.ordinal + 1) AS end_ord,
+                           (SELECT count(*) FROM policy_corpus.t_policy_chunk sc WHERE sc.version_id=s.version_id) AS version_chunks,
+                           EXISTS (SELECT 1 FROM policy_corpus.t_policy_chunk sn
+                                   WHERE sn.version_id=s.version_id AND sn.text ~ '^第[一二三四五六七八九十百0-9]+条') AS has_articles
+                    FROM seeds s
+                ),
+                candidates AS (
+                    SELECT r.id AS seed_id, r.ord AS seed_rank, c.id AS chunk_id, c.ordinal,
+                           ROW_NUMBER() OVER (PARTITION BY r.ord ORDER BY c.ordinal) AS position
+                    FROM ranges r
+                    JOIN policy_corpus.t_policy_chunk c
+                      ON c.version_id = r.version_id AND c.is_enabled = TRUE
+                    WHERE (c.ordinal >= r.start_ord AND c.ordinal < r.end_ord)
+                       OR (r.version_chunks <= 10 AND NOT r.has_articles)
+                       OR (? AND (c.ordinal = r.ordinal - 1 OR c.ordinal = r.ordinal + 1)
+                              AND c.text ~ '^第[一二三四五六七八九十百0-9]+条')
+                )
+                SELECT seed_id, chunk_id FROM candidates WHERE position <= 12 ORDER BY seed_rank, ordinal
+                """;
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setArray(1, connection.createArrayOf("uuid", seedIds.toArray(UUID[]::new)));
+            statement.setString(2, profile.id());
+            statement.setBoolean(3, includeNeighborClauses);
+            return readGroupedIds(statement, "seed_id", "chunk_id");
+        }
+    }
+
+    private static Map<String, List<String>> referenceExpansionIds(Connection connection, List<UUID> versions) throws SQLException {
+        String sql = """
+                WITH targets AS (
+                    SELECT version_id, min(ord) AS ord
+                    FROM unnest(?::uuid[]) WITH ORDINALITY AS t(version_id, ord)
+                    GROUP BY version_id
+                ),
+                arts AS (
+                    SELECT t.version_id, t.ord, c.ordinal AS start_ord
+                    FROM targets t
+                    JOIN policy_corpus.t_policy_chunk c
+                      ON c.version_id = t.version_id AND c.text ~ '^第[一二三四五六七八九十百0-9]+条'
+                ),
+                bounds AS (
+                    SELECT version_id, ord, start_ord,
+                           COALESCE(LEAD(start_ord) OVER (PARTITION BY version_id ORDER BY start_ord), 2147483647) AS end_ord
+                    FROM arts
+                ),
+                numbered AS (
+                    SELECT version_id, ord, start_ord, end_ord,
+                           LAG(start_ord) OVER (PARTITION BY version_id ORDER BY start_ord) AS prev_start
+                    FROM bounds
+                ),
+                ref AS (
+                    SELECT n.version_id, n.ord AS version_rank, n.prev_start
+                    FROM numbered n
+                    WHERE n.prev_start IS NOT NULL
+                      AND EXISTS (
+                          SELECT 1 FROM policy_corpus.t_policy_chunk c
+                          WHERE c.version_id=n.version_id AND c.ordinal>=n.start_ord AND c.ordinal<n.end_ord
+                            AND c.text ~ '上述人员|前款')
+                ),
+                edges AS (
+                    SELECT r.version_id, r.version_rank, c.id AS chunk_id, c.ordinal,
+                           ROW_NUMBER() OVER (PARTITION BY r.version_id ORDER BY c.ordinal) AS position
+                    FROM ref r
+                    JOIN bounds pb ON pb.version_id = r.version_id AND pb.start_ord = r.prev_start
+                    JOIN policy_corpus.t_policy_chunk c
+                      ON c.version_id = r.version_id AND c.is_enabled = TRUE
+                     AND c.ordinal >= pb.start_ord AND c.ordinal < pb.end_ord
+                )
+                SELECT version_id, chunk_id FROM edges WHERE position <= 12 ORDER BY version_rank, ordinal
+                """;
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setArray(1, connection.createArrayOf("uuid", versions.toArray(UUID[]::new)));
+            return readGroupedIds(statement, "version_id", "chunk_id");
+        }
+    }
+
+    private static Map<String, List<String>> boundaryExpansionIds(Connection connection, List<UUID> versions) throws SQLException {
+        String sql = """
+                WITH targets AS (
+                    SELECT version_id, min(ord) AS ord
+                    FROM unnest(?::uuid[]) WITH ORDINALITY AS t(version_id, ord)
+                    GROUP BY version_id
+                ),
+                limits AS (
+                    SELECT t.version_id, t.ord, max(c.ordinal) AS max_ord
+                    FROM targets t
+                    JOIN policy_corpus.t_policy_chunk c ON c.version_id = t.version_id
+                    GROUP BY t.version_id, t.ord
+                ),
+                edges AS (
+                    SELECT t.version_id, t.ord AS version_rank, c.id AS chunk_id, c.ordinal,
+                           ROW_NUMBER() OVER (PARTITION BY t.version_id ORDER BY c.ordinal) AS position
+                    FROM targets t
+                    JOIN limits l ON l.version_id = t.version_id
+                    JOIN policy_corpus.t_policy_chunk c
+                      ON c.version_id = t.version_id AND c.is_enabled = TRUE
+                     AND (c.ordinal <= 1 OR c.ordinal >= GREATEST(0, l.max_ord - 1))
+                )
+                SELECT version_id, chunk_id FROM edges WHERE position <= 4 ORDER BY version_rank, ordinal
+                """;
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setArray(1, connection.createArrayOf("uuid", versions.toArray(UUID[]::new)));
+            return readGroupedIds(statement, "version_id", "chunk_id");
+        }
+    }
+
+    private static Map<String, List<String>> readGroupedIds(java.sql.PreparedStatement statement,
+                                                            String groupColumn, String idColumn) throws SQLException {
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        try (var resultSet = statement.executeQuery()) {
+            while (resultSet.next()) {
+                result.computeIfAbsent(resultSet.getString(groupColumn), key -> new ArrayList<>())
+                        .add(resultSet.getString(idColumn));
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, Document> loadEvidence(Connection connection, Profile profile, List<UUID> ids) throws SQLException {
+        if (ids.isEmpty()) return Map.of();
+        String sql = """
+                SELECT c.id,c.version_id,c.text,c.location,
+                       CASE WHEN att.id IS NULL THEN v.title
+                            ELSE att.parent_title || ' 附件：' || COALESCE(NULLIF(att.anchor_text, ''),
+                                 regexp_replace(split_part(att.attachment_url, '?', 1), '^.*/', ''))
+                       END AS title,
+                       i.document_id,s.id AS capture_id,
+                       COALESCE(att.attachment_url, s.manifest_entry->>'final_url', s.url) AS url,
+                       COALESCE(att.attachment_raw_path, s.manifest_entry->>'raw_path', s.manifest_entry->'raw_page'->>'raw_path') AS raw_path,
+                       COALESCE(att.attachment_raw_sha256, s.manifest_entry->>'raw_sha256', s.manifest_entry->'raw_page'->>'raw_sha256') AS raw_sha256,
+                       COALESCE(s.manifest_entry->>'published_at_raw', s.manifest_entry->>'publish_time') AS published_at,
+                       CASE WHEN att.id IS NULL THEN m.document_no ELSE v.document_no END AS document_no,
+                       m.issuing_organs::text AS issuing_organs,
+                       m.region,
+                       m.category,
+                       m.written_date::text AS written_date,
+                       m.publish_date::text AS publish_date,
+                       m.implementation_date::text AS implementation_date,
+                       m.abolition_date::text AS abolition_date,
+                       m.validity_status,
+                       m.validity_raw
+                FROM policy_corpus.t_policy_chunk c
+                JOIN policy_corpus.t_document_index i ON i.version_id = c.version_id AND i.profile_id = ?
+                JOIN policy_corpus.t_policy_version v ON v.id = c.version_id
+                JOIN policy_corpus.t_source_capture s ON s.id = v.origin_capture_id
+                LEFT JOIN LATERAL (
+                    SELECT a.id, a.attachment_url, a.anchor_text, a.raw_path AS attachment_raw_path,
+                           a.raw_sha256 AS attachment_raw_sha256, pv.title AS parent_title, pi.metadata_id AS parent_metadata_id
+                    FROM policy_corpus.t_policy_attachment a
+                    JOIN policy_corpus.t_document_index pi ON pi.document_id=a.parent_document_id
+                      AND pi.profile_id=i.profile_id AND pi.version_id=a.parent_version_id
+                    JOIN policy_corpus.t_policy_version pv ON pv.id=a.parent_version_id
+                    WHERE a.document_id=i.document_id AND a.version_id=i.version_id AND a.status='INDEXED'
+                    ORDER BY a.observed_at DESC, a.id LIMIT 1
+                ) att ON TRUE
+                LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
+                JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
+                WHERE c.id = ANY(?::uuid[]) AND c.is_enabled = TRUE
+                  AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
+                       OR att.id IS NOT NULL)
+                """;
+        try (var statement = connection.prepareStatement(sql)) {
+            statement.setString(1, profile.id());
+            statement.setArray(2, connection.createArrayOf("uuid", ids.toArray(UUID[]::new)));
+            Map<String, Document> documents = new LinkedHashMap<>();
+            try (var result = statement.executeQuery()) {
+                while (result.next()) {
+                    Document document = evidenceDocument(result, profile);
+                    documents.put(document.getId(), document);
+                }
+            }
+            return documents;
+        }
     }
 
     private static Document evidenceDocument(java.sql.ResultSet result, Profile profile) throws SQLException {
