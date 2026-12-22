@@ -1,0 +1,1 @@
+仅输出 JSON 对象，禁止 Markdown 围栏。最多 30 项材料、10 个追问和 10 条提醒。无条件材料的 condition 为空字符串。quote 必须原样出现在引用证据中。仅在缺少申请人条件时返回 questions。证据缺口写入 warnings，不得把假设写成事实。

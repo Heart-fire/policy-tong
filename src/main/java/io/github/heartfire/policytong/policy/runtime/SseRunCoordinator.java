@@ -133,6 +133,7 @@ public final class SseRunCoordinator {
 
         private RunContext(SseEmitter emitter, RedisRunGate.Lease lease) { this.emitter = emitter; this.lease = lease; }
         public SseEmitter emitter() { return emitter; }
+        public String runId() { return lease.runId(); }
         public void onCancel(Runnable hook) { cancellationHook = hook; if (cancelled.get()) hook.run(); }
         public void checkActive() { if (cancelled.get() || Thread.currentThread().isInterrupted()) throw new CancellationException(); }
         public void emit(String event, Object data) {

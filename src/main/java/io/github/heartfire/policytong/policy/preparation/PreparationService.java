@@ -3,11 +3,11 @@ package io.github.heartfire.policytong.policy.preparation;
 import io.github.heartfire.policytong.policy.document.CorpusFiles;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService.Evidence;
+import io.github.heartfire.policytong.prompt.PromptRegistry;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,10 +23,7 @@ public final class PreparationService {
 
     public PreparationService(PolicyEvidenceService evidenceService, PreparationRepository repository) {
         this.evidenceService = evidenceService; this.repository = repository;
-        try (var input = getClass().getResourceAsStream("/skills/beijing-preparation/SKILL.md")) {
-            if (input == null) throw new IllegalStateException("未找到准备清单流程");
-            skill = new String(input.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) { throw new IllegalStateException("无法读取准备清单流程", e); }
+        this.skill = PromptRegistry.text("system/preparation");
     }
 
     public PreparationRepository.Draft generate(String owner, PreparationModels.Request request, ChatModel model,
@@ -40,9 +37,7 @@ public final class PreparationService {
                             List.of("当前资料未找到足够依据，请补充该事项的官方政策或办事指南。"), List.of()), List.of()));
         }
         String response = ChatClient.builder(model).build().prompt()
-                .system(skill + "\n仅输出JSON对象，禁止Markdown围栏。最多30项材料、10个追问和10条提醒。"
-                        + "无条件材料的condition为空字符串。quote必须原样出现在引用证据中。"
-                        + "仅在缺少申请人条件时返回questions。证据缺口写入warnings，不得把假设写成事实。")
+                .system(skill + "\n" + PromptRegistry.text("dynamic/preparation-constraints"))
                 .user(CorpusFiles.JSON.writeValueAsString(Map.of("request", request, "evidence", bundle.evidence())))
                 .call().content();
         checkActive.run();

@@ -8,9 +8,11 @@ import io.github.heartfire.policytong.policy.auth.AuthPrincipal;
 import io.github.heartfire.policytong.policy.chat.PolicyChatService;
 import io.github.heartfire.policytong.policy.conversation.GuestChatMemory;
 import io.github.heartfire.policytong.policy.conversation.GuestConversationIdentity;
+import io.github.heartfire.policytong.policy.kb.AgentStepRepository;
 import io.github.heartfire.policytong.policy.kb.KbAccessService;
 import io.github.heartfire.policytong.policy.kb.KbException;
 import io.github.heartfire.policytong.policy.kb.KbScope;
+import io.github.heartfire.policytong.policy.kb.QaMetricsRepository;
 import io.github.heartfire.policytong.policy.runtime.SseRunCoordinator;
 import io.github.heartfire.policytong.security.guard.InputGuard;
 import jakarta.servlet.http.HttpServletRequest;
@@ -41,6 +43,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -59,13 +62,15 @@ public class PolicyController {
     private final PolicyChatService chatService;
     private final InputGuard guard;
     private final KbAccessService kbAccess;
+    private final QaMetricsRepository metricsRepository;
+    private final AgentStepRepository stepRepository;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
 
     public PolicyController(PolicyApp policyApp, SseRunCoordinator runs,
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard) {
-        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null);
+        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null);
     }
 
     @Autowired
@@ -73,11 +78,14 @@ public class PolicyController {
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard,
-                            KbAccessService kbAccess) {
+                            KbAccessService kbAccess, QaMetricsRepository metricsRepository,
+                            AgentStepRepository stepRepository) {
         this.policyApp = policyApp; this.runs = runs;
         this.modelRegistry = modelRegistry; this.writingTypeCatalog = writingTypeCatalog;
         this.chatService = chatService; this.guard = guard.getIfAvailable();
         this.kbAccess = kbAccess;
+        this.metricsRepository = metricsRepository;
+        this.stepRepository = stepRepository;
     }
 
     @GetMapping("/models")
@@ -96,8 +104,11 @@ public class PolicyController {
         String rawChatId = conversationId(chatId);
         String scope = GuestConversationIdentity.scope(request, rawChatId);
         KbScope kbScope = resolveKbScope(kbIds, request);
+        var diagnostics = new java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>>();
+        long started = System.nanoTime();
         return runChat(message, request, rawChatId, scope, "qa", "/ai/policy_app/chat/sse", selected, Map.of(),
-                memory -> policyApp.streamAnswer(message, scope, selected.chatModel(), memory, selected.options(), requestDate, kbScope));
+                memory -> policyApp.streamAnswer(message, scope, selected.chatModel(), memory, selected.options(),
+                        requestDate, kbScope, diagnostics::set), kbScope, diagnostics, started);
     }
 
     @GetMapping(value = "/research/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -110,8 +121,11 @@ public class PolicyController {
         String rawChatId = conversationId(chatId);
         String scope = GuestConversationIdentity.scope(request, rawChatId);
         KbScope kbScope = resolveKbScope(kbIds, request);
+        var diagnostics = new java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>>();
+        long started = System.nanoTime();
         return runChat(message, request, rawChatId, scope, "research", "/ai/research/chat", selected, Map.of(),
-                memory -> policyApp.streamAnalysis(message, scope, selected.chatModel(), memory, selected.options(), requestDate, kbScope));
+                memory -> policyApp.streamAnalysis(message, scope, selected.chatModel(), memory, selected.options(),
+                        requestDate, kbScope, diagnostics::set), kbScope, diagnostics, started);
     }
 
     @GetMapping(value = "/writing/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -125,14 +139,17 @@ public class PolicyController {
         Map<String, String> extra = new HashMap<>();
         if (typeLabel != null) extra.put("writingType", writingType == null ? "unknown" : writingType.trim().toLowerCase(Locale.ROOT));
         return runChat(message, request, rawChatId, scope, "writing", "/ai/writing/chat/sse", selected, extra,
-                memory -> policyApp.streamWriting(message, scope, selected.chatModel(), memory, selected.options(), typeLabel));
+                memory -> policyApp.streamWriting(message, scope, selected.chatModel(), memory, selected.options(), typeLabel),
+                null, null, System.nanoTime());
     }
 
     @SuppressWarnings("unchecked")
     private SseEmitter runChat(String message, HttpServletRequest request, String rawChatId, String scope,
                                String mode, String endpoint, ChatModelRegistry.Resolved selected,
                                Map<String, String> extraAttributes,
-                               Function<org.springframework.ai.chat.memory.ChatMemory, Flux<PolicyApp.StreamEvent>> producer) {
+                               Function<org.springframework.ai.chat.memory.ChatMemory, Flux<PolicyApp.StreamEvent>> producer,
+                               KbScope kbScope, java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>> diagnosticsRef,
+                               long startedAtNanos) {
         UUID userId = currentUserId(request);
         var attributes = new HashMap<String, String>();
         attributes.put("mode", mode);
@@ -152,18 +169,67 @@ public class PolicyController {
                 context.emit(event.event(), event.data());
                 if ("sources".equals(event.event()) && event.data() instanceof List<?> list) {
                     sourcesRef.set((List<Object>) list);
+                } else if ("step".equals(event.event()) && event.data() instanceof Map<?, ?> step && stepRepository != null) {
+                    @SuppressWarnings("unchecked") Map<String, Object> stepMap = (Map<String, Object>) step;
+                    stepRepository.upsert(context.runId(), rawChatId, userId, mode, stepMap);
                 } else if (event.event() == null && event.data() != null) {
                     String chunk = event.data().toString();
                     answer.append(chunk);
                     outputChars.addAndGet(chunk.length());
                 }
             }).doFinally(signal -> context.attribute("outputChars", String.valueOf(outputChars.get()))).blockLast();
+            if (!"writing".equals(mode)) {
+                emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
+                        startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString());
+            }
             if (userId != null) {
                 var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get());
                 context.emit("persisted", saved);
             }
             return "COMPLETED";
         });
+    }
+
+    private void emitAndPersistMetrics(SseRunCoordinator.RunContext context, UUID userId, String rawChatId,
+                                       String mode, String model, KbScope kbScope,
+                                       java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>> diagnosticsRef,
+                                       long startedAtNanos, int questionChars, int answerChars, int sourceCount,
+                                       String answer) {
+        try {
+            Map<String, Object> diagnostics = diagnosticsRef == null || diagnosticsRef.get() == null
+                    ? Map.of() : new LinkedHashMap<>(diagnosticsRef.get());
+            long totalMs = Math.max(0, (System.nanoTime() - startedAtNanos) / 1_000_000);
+            long retrievalMs = diagnostics.get("retrievalMs") instanceof Number n ? n.longValue() : 0L;
+            long generationMs = Math.max(0L, totalMs - retrievalMs);
+            int citationCount = 0;
+            var matcher = java.util.regex.Pattern.compile("[\\[［](E\\d+)[\\]］]").matcher(answer == null ? "" : answer);
+            while (matcher.find()) citationCount++;
+            long evidenceChars = diagnostics.get("evidenceChars") instanceof Number n ? n.longValue() : 0L;
+            int estimatedInput = (int) Math.min(Integer.MAX_VALUE, (questionChars + evidenceChars + 80) / 2);
+            int estimatedOutput = (int) Math.max(0, (answerChars + 1) / 2);
+            List<String> kbIds = kbScope == null ? List.of()
+                    : kbScope.kbIds().stream().map(UUID::toString).toList();
+            Map<String, Object> metrics = new LinkedHashMap<>();
+            metrics.put("mode", mode);
+            metrics.put("model", model);
+            metrics.put("kbIds", kbIds);
+            metrics.put("retrievalMs", retrievalMs);
+            metrics.put("generationMs", generationMs);
+            metrics.put("totalMs", totalMs);
+            metrics.put("sourceCount", sourceCount);
+            metrics.put("citationCount", citationCount);
+            metrics.put("estimatedInputTokens", estimatedInput);
+            metrics.put("estimatedOutputTokens", estimatedOutput);
+            metrics.put("tokenEstimateMethod", "chars/2");
+            metrics.put("diagnostics", diagnostics);
+            context.emit("metrics", metrics);
+            if (metricsRepository != null) {
+                metricsRepository.record(userId, rawChatId, mode, model, kbIds, questionChars, retrievalMs,
+                        generationMs, totalMs, sourceCount, citationCount, estimatedInput, estimatedOutput, diagnostics);
+            }
+        } catch (RuntimeException ignored) {
+            // 指标采集失败不影响问答响应
+        }
     }
 
     /** 寒暄短路径：无引用、无检索，直接下发固定回复并按需持久化会话。 */

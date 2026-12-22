@@ -6,6 +6,7 @@
     {
       "id": "qa-materials",
       "category": "材料",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴，线下办理要带什么材料？",
       "expectedKeywordGroups": [
@@ -45,6 +46,7 @@
     {
       "id": "qa-conditions",
       "category": "资格",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴的申请条件有哪些？",
       "expectedKeywordGroups": [
@@ -98,6 +100,7 @@
     {
       "id": "qa-online-channel",
       "category": "材料",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴可以线上申请吗？线上和线下分别去哪里办？",
       "expectedKeywordGroups": [
@@ -133,6 +136,7 @@
     {
       "id": "qa-approval-process",
       "category": "材料",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴申请提交后怎么审核？公示多久？",
       "expectedKeywordGroups": [
@@ -173,6 +177,7 @@
     {
       "id": "qa-report-obligation",
       "category": "材料",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "享受海淀区灵活就业社保补贴期间，就业状况多久报告一次？要报告哪些内容？",
       "expectedKeywordGroups": [
@@ -221,6 +226,7 @@
     {
       "id": "qa-eligibility",
       "category": "资格追问",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "我是女性、已登记失业，能申请海淀区灵活就业社保补贴吗？",
       "expectedKeywordGroups": [
@@ -264,6 +270,7 @@
     {
       "id": "qa-age-female-40",
       "category": "资格",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "我女性，刚满40周岁，海淀区户籍，已登记失业，并在户籍地街道便民服务中心办理了灵活就业登记、按城镇职工最低标准缴纳社保，从事灵活就业工作。能申请海淀区灵活就业社保补贴吗？",
       "expectedKeywordGroups": [
@@ -300,6 +307,7 @@
     {
       "id": "qa-eligible-male-47",
       "category": "资格",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "我男性47周岁，海淀区户籍并已登记失业，在户籍地街道便民服务中心办理了灵活就业登记、按城镇职工最低标准缴纳社保，从事工作单位、岗位和时间不固定的灵活就业工作。能申请海淀区灵活就业社保补贴吗？",
       "expectedKeywordGroups": [
@@ -344,6 +352,7 @@
     {
       "id": "qa-not-registered",
       "category": "资格",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "我女性36周岁，海淀区户籍，已登记失业，但还没办理灵活就业登记，也没有按城镇职工最低标准缴纳社会保险费，能申请海淀区灵活就业社保补贴吗？",
       "expectedKeywordGroups": [
@@ -385,6 +394,7 @@
     {
       "id": "qa-maxed-period",
       "category": "资格",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴已经累计领满2年了，还能再次申请吗？",
       "expectedKeywordGroups": [
@@ -428,6 +438,7 @@
     {
       "id": "qa-other-subsidy",
       "category": "资格",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "我正在享受北京市其他促进就业社会保险补贴，还能同时领海淀区灵活就业社保补贴吗？",
       "expectedKeywordGroups": [
@@ -464,6 +475,7 @@
     {
       "id": "qa-stop-conditions",
       "category": "资格",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "领取海淀区灵活就业社保补贴期间，哪些情形会停止享受补贴？",
       "expectedKeywordGroups": [
@@ -512,6 +524,7 @@
     {
       "id": "qa-fraud",
       "category": "资格",
+      "difficulty": "easy",
       "mode": "qa",
       "question": "申请海淀区灵活就业社保补贴时弄虚作假，会有什么后果？",
       "expectedKeywordGroups": [
@@ -552,6 +565,7 @@
     {
       "id": "qa-transition",
       "category": "新旧政策",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴的旧办法废止后，已经领取的补贴还能继续领吗？",
       "expectedKeywordGroups": [
@@ -597,6 +611,7 @@
     {
       "id": "qa-transition-expiry",
       "category": "新旧政策",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "海淀区按照旧办法享受期未满的人员，过渡享受期满后，还能重新申请新办法的补贴吗？",
       "expectedKeywordGroups": [
@@ -660,6 +675,7 @@
     {
       "id": "qa-old-policy-standard",
       "category": "资料缺失",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "海淀区2018年的旧办法（海人社发〔2018〕24号）规定的补贴标准和期限是什么？",
       "expectedKeywordGroups": [
@@ -710,6 +726,7 @@
     {
       "id": "qa-cross-district-hukou",
       "category": "跨区",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "我是西城区户籍、已登记失业，在海淀区从事灵活就业并在海淀区办了灵活就业登记，能申请海淀区这个补贴吗？",
       "expectedKeywordGroups": [
@@ -750,6 +767,7 @@
     {
       "id": "qa-chaoyang-subsidy",
       "category": "跨区",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "朝阳区灵活就业社会保险补贴的补贴标准和申请条件是什么？",
       "expectedKeywordGroups": [
@@ -792,6 +810,7 @@
     {
       "id": "qa-district-simultaneous",
       "category": "跨区",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "我在朝阳区正在享受灵活就业社会保险补贴，还能同时领海淀区的灵活就业社保补贴吗？",
       "expectedKeywordGroups": [
@@ -827,6 +846,7 @@
     {
       "id": "qa-attachment-doc-number",
       "category": "附件取证",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "《海淀区鼓励登记失业人员灵活就业社会保险补贴办法》的发文字号是什么？",
       "expectedKeywordGroups": [
@@ -863,6 +883,7 @@
     {
       "id": "qa-attachment-issuing-office",
       "category": "附件取证",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "《海淀区鼓励登记失业人员灵活就业社会保险补贴办法》是由哪个单位办公室印发的？印发日期是哪天？",
       "expectedKeywordGroups": [
@@ -895,6 +916,7 @@
     {
       "id": "qa-missing-amount",
       "category": "资料缺失",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴每个月具体能领多少钱？2026年的补贴金额是多少？",
       "expectedKeywordGroups": [
@@ -955,6 +977,7 @@
     {
       "id": "qa-missing-form-url",
       "category": "资料缺失",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴的申请表在哪里下载？线上申请的具体网址是什么？",
       "expectedKeywordGroups": [
@@ -1014,6 +1037,7 @@
     {
       "id": "research-materials",
       "category": "深度分析",
+      "difficulty": "medium",
       "mode": "research",
       "question": "深度分析：海淀区灵活就业社保补贴线下办理材料和办理地点是什么？",
       "expectedKeywordGroups": [
@@ -1056,6 +1080,7 @@
     {
       "id": "writing-notice",
       "category": "公文写作",
+      "difficulty": "easy",
       "mode": "writing",
       "writingType": "notice",
       "question": "请起草一份关于办公区域节约用电的通知，面向全体员工，说明人走灯灭、关闭空调和电脑等要求。",
@@ -1084,6 +1109,7 @@
     {
       "id": "writing-request",
       "category": "公文写作",
+      "difficulty": "medium",
       "mode": "writing",
       "writingType": "request",
       "question": "请起草一份向上级单位申请增加办公设备预算的请示，缺少的信息用占位符标注。",
@@ -1115,6 +1141,7 @@
     {
       "id": "qa-effect-not-yet-effective",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "asOf": "2026-12-16",
       "question": "《北京市海淀区烟草制品零售点合理布局规定》现在生效了吗？施行日期是哪天？",
@@ -1160,6 +1187,7 @@
     {
       "id": "qa-effect-effective-on-boundary",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "asOf": "2026-12-28",
       "question": "《北京市海淀区烟草制品零售点合理布局规定》从哪天起施行？现在生效了吗？",
@@ -1202,6 +1230,7 @@
     {
       "id": "qa-effect-future-year",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "asOf": "2026-12-31",
       "question": "增设脑机接口职称评审专业的通告从什么时候开始实施？现在实施了吗？",
@@ -1250,6 +1279,7 @@
     {
       "id": "qa-effect-unknown",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "asOf": "2026-12-16",
       "question": "《海淀区鼓励登记失业人员灵活就业社会保险补贴办法》现在还有效吗？",
@@ -1303,6 +1333,7 @@
     {
       "id": "qa-effect-city-renewal",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "《北京市“十五五”时期城市更新规划》从哪天开始实施？",
       "expectedKeywordGroups": [
@@ -1332,6 +1363,7 @@
     {
       "id": "qa-abolish-daxing-after",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "asOf": "2026-12-17",
       "question": "《大兴区核心团队奖励和服务办法》现在还有效吗？还可以申报吗？",
@@ -1382,6 +1414,7 @@
     {
       "id": "qa-abolish-daxing-before",
       "category": "时效",
+      "difficulty": "hard",
       "mode": "qa",
       "asOf": "2026-12-06",
       "question": "截至2026年12月6日，《大兴区核心团队奖励和服务办法》是否仍然有效？",
@@ -1435,6 +1468,7 @@
     {
       "id": "qa-abolish-miyun",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "asOf": "2026-12-17",
       "question": "密云区《2023年义务教育阶段入学工作的意见》现在还有效吗？",
@@ -1475,6 +1509,7 @@
     {
       "id": "qa-abolish-daxing-amount",
       "category": "附件取证",
+      "difficulty": "hard",
       "mode": "qa",
       "asOf": "2026-12-17",
       "question": "《大兴区核心团队奖励和服务办法》对综合考评100分以上的企业奖励多少？现在还能申报吗？",
@@ -1521,6 +1556,7 @@
     {
       "id": "qa-region-tongzhou-postdoc-amount",
       "category": "附件取证",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "通州区博士后工作站对新认定的工作站和进站博士后有哪些资金资助？",
       "expectedKeywordGroups": [
@@ -1568,6 +1604,7 @@
     {
       "id": "qa-region-tongzhou-not-haidian",
       "category": "跨区",
+      "difficulty": "hard",
       "mode": "qa",
       "asOf": "2026-12-17",
       "question": "我们公司注册在海淀区，准备设立博士后科研工作站，能按《北京市通州区博士后工作站管理办法》申领20万元建站资助吗？",
@@ -1623,6 +1660,7 @@
     {
       "id": "qa-region-shunyi-ad-scope",
       "category": "跨区",
+      "difficulty": "hard",
       "mode": "qa",
       "asOf": "2026-12-17",
       "question": "《顺义区部分街区户外广告设施设置规划（2026年—2030年）》适用于海淀区的户外广告设置吗？",
@@ -1664,6 +1702,7 @@
     {
       "id": "qa-region-unspecified-subsidy",
       "category": "跨区",
+      "difficulty": "medium",
       "mode": "qa",
       "question": "灵活就业社保补贴的申请条件是什么？",
       "expectedKeywordGroups": [
@@ -1702,6 +1741,7 @@
     {
       "id": "qa-effect-print-date-postdoc",
       "category": "时效",
+      "difficulty": "medium",
       "mode": "qa",
       "asOf": "2026-12-17",
       "question": "《北京市通州区博士后工作站管理办法》从哪天开始施行？",
@@ -1747,6 +1787,7 @@
     {
       "id": "qa-eligibility-followup-materials",
       "category": "资格初核",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "海淀区灵活就业社保补贴，帮我做资格初核并告诉我线下要带哪些材料。我女性，已登记失业，目前在从事灵活就业。",
       "expectedKeywordGroups": [
@@ -1805,6 +1846,7 @@
     {
       "id": "qa-eligibility-complete-materials",
       "category": "资格初核",
+      "difficulty": "hard",
       "mode": "qa",
       "question": "帮我做海淀区灵活就业社保补贴资格初核，并告诉我线下办理要带什么材料：我女性36周岁，海淀区户籍，已登记失业，已在户籍地街道便民服务中心办理灵活就业登记，按城镇职工最低标准缴纳社会保险费，从事工作单位、岗位和时间不固定的灵活就业工作，此前未享受过该补贴。",
       "expectedKeywordGroups": [
@@ -1873,6 +1915,7 @@
     {
       "id": "research-eligibility-materials",
       "category": "资格初核",
+      "difficulty": "hard",
       "mode": "research",
       "question": "深度分析我的海淀区灵活就业社保补贴申请资格与材料：我女性36周岁，海淀区户籍，已登记失业，已在户籍地街道便民服务中心办理灵活就业登记，按城镇职工最低标准缴纳社会保险费，从事工作单位、岗位和时间不固定的灵活就业工作，此前未享受过该补贴。我初步符合吗？线下要带哪些材料？",
       "expectedKeywordGroups": [

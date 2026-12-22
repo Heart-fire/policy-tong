@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/root/.m2 \
 FROM eclipse-temurin:21-jre AS app
 WORKDIR /app
 COPY --from=app-build /build/target/policy-tong-0.0.1-SNAPSHOT.jar app.jar
+COPY evaluation /app/evaluation
 EXPOSE 8123
 # local 绑定模型/密钥环境变量；docker 提供容器内数据源、Redis、MinIO 与抓取服务地址
 ENTRYPOINT ["java", "-jar", "/app/app.jar", "--spring.profiles.active=local,docker"]

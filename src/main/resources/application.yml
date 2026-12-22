@@ -108,6 +108,13 @@ policy:
       dimensions: ${POLICY_EMBEDDING_DIMENSIONS:1024}
     import:
       enabled: false
+  evaluation:
+    dataset-dir: ${POLICY_EVALUATION_DATASET_DIR:evaluation}
+    worker:
+      enabled: ${POLICY_EVALUATION_WORKER_ENABLED:true}
+      interval-ms: ${POLICY_EVALUATION_WORKER_INTERVAL_MS:3000}
+      initial-delay-ms: ${POLICY_EVALUATION_WORKER_INITIAL_DELAY_MS:5000}
+      case-concurrency: ${POLICY_EVALUATION_CASE_CONCURRENCY:2}
   upload:
     worker:
       enabled: ${POLICY_UPLOAD_WORKER_ENABLED:true}
