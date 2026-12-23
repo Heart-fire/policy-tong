@@ -49,7 +49,7 @@ public class SearchKnowledgeTool implements AgentTool {
         int topK = arguments.has("topK") && arguments.get("topK").canConvertToInt()
                 ? arguments.get("topK").asInt() : 8;
         topK = Math.max(1, Math.min(topK, 20));
-        List<Document> documents = evidenceService.searchForAgent(query, topK, context.kbScope(), context.requestedRegion());
+        List<Document> documents = evidenceService.searchForAgent(query, topK, context.kbScope(), context.requestedRegion(), context.question());
         if (documents.isEmpty()) return ToolResult.ok("未在授权知识库中检索到与「" + query + "」匹配的政策片段。", List.of());
         StringBuilder output = new StringBuilder("检索「" + query + "」返回 " + documents.size() + " 条片段：\n");
         for (Document document : documents) {

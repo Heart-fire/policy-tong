@@ -111,14 +111,22 @@ public class PolicyEvidenceService {
 
     /** 深度思考 search_knowledge 工具：在授权库范围内混合检索并按请求地区过滤。 */
     public List<Document> searchForAgent(String query, int limit, KbScope scope, String requestedRegion) {
+        return searchForAgent(query, limit, scope, requestedRegion, null);
+    }
+
+    /** 带本轮原问题的检索过滤：用问题里的地区链排除跨省/跨市无关资料（如杭州问题中的北京文件）。 */
+    public List<Document> searchForAgent(String query, int limit, KbScope scope, String requestedRegion,
+                                         String currentQuestion) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
-        List<Document> documents = searchDocuments(query, query, limit, scope);
+        var documents = searchDocuments(query, query, limit, scope);
         if (requestedRegion == null) return documents;
         Set<String> known = knownRegions.get();
+        Set<String> questionRegions = PolicyRegionScope.regionsIn(currentQuestion, known);
         return documents.stream().filter(document -> {
             Map<String, Object> metadata = document.getMetadata();
             return !PolicyRegionScope.isOtherRegion(requestedRegion, value(metadata, "region", ""),
-                    value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")), known);
+                    value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")),
+                    known, questionRegions);
         }).toList();
     }
 
@@ -283,11 +291,12 @@ public class PolicyEvidenceService {
         int rawCount = documents == null ? 0 : documents.size();
         diagnostics.put("candidateCount", rawCount);
         if (requestedDistrict != null) {
+            Set<String> questionRegions = PolicyRegionScope.regionsIn(originalQuestion, knownRegions.get());
             documents = documents.stream().filter(document -> {
                 Map<String, Object> metadata = document.getMetadata();
                 return !PolicyRegionScope.isOtherRegion(requestedDistrict, value(metadata, "region", ""),
                         value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")),
-                        knownRegions.get());
+                        knownRegions.get(), questionRegions);
             }).toList();
         }
         diagnostics.put("afterDistrictCount", documents.size());

@@ -1584,7 +1584,7 @@ async function loadModels() {
 }
 const modeHint = computed(() =>
   selectedMode.value === 'research'
-    ? '基于已入库政策资料深入分析'
+    ? '按证据缺口多轮查证知识库与公开官方资料'
     : selectedMode.value === 'writing'
       ? '按公文规范起草，事实仅来自你提供的素材'
       : ''
@@ -1595,7 +1595,7 @@ const composerPlaceholder = computed(() =>
       ? `请输入公文主题和要点，将按「${writingTypeLabel.value}」规范起草…`
       : '请描述要写的公文主题、文种和要点，例如：请写一篇关于……的通知…'
     : selectedMode.value === 'research'
-      ? '想深入分析什么政策问题？基于已入库政策资料回答…'
+      ? '想深入分析什么政策问题？可按需查证知识库与公开官方资料…'
       : '想了解什么政策？可以直接问，也可以接着追问…'
 )
 const sourcesOpen = ref(false)

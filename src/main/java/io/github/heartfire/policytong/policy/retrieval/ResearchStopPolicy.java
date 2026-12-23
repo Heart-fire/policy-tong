@@ -45,12 +45,14 @@ public final class ResearchStopPolicy implements EvidenceGapPolicy {
             "废止|失效|施行|生效|有效期|修订|有效期至");
 
     private final String requestedRegion;
+    private final Set<String> questionRegions;
     private final Set<String> topicTerms;
     private final Set<Aspect> aspects;
 
     public ResearchStopPolicy(String question, String requestedRegion) {
         String text = question == null ? "" : question;
         this.requestedRegion = requestedRegion == null || requestedRegion.isBlank() ? null : requestedRegion;
+        this.questionRegions = PolicyRegionScope.regionsIn(text, Set.of());
         this.topicTerms = topicTerms(text, this.requestedRegion);
         this.aspects = aspects(text);
     }
@@ -111,7 +113,7 @@ public final class ResearchStopPolicy implements EvidenceGapPolicy {
         if (requestedRegion == null) return true;
         Map<String, Object> metadata = document.getMetadata();
         return !PolicyRegionScope.isOtherRegion(requestedRegion, text(metadata, "region"),
-                text(metadata, "title"), text(metadata, "issuing_organs"), Set.of());
+                text(metadata, "title"), text(metadata, "issuing_organs"), Set.of(), questionRegions);
     }
 
     private boolean sameMatter(Document document) {
