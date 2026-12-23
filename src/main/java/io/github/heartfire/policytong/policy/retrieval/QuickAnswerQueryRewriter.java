@@ -198,7 +198,11 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
         if (!explicit.regions().isEmpty() && regions.stream().noneMatch(region -> PolicyQuestionScope.mentioned(question, region))) {
             return explicit;
         }
-        if (!regions.isEmpty()) return new PolicyQuestionScope(false, List.copyOf(regions));
+        if (!regions.isEmpty()) {
+            var merged = new java.util.LinkedHashSet<>(regions);
+            if (!explicit.national()) merged.addAll(explicit.regions());
+            return new PolicyQuestionScope(false, List.copyOf(merged));
+        }
         if (!explicit.regions().isEmpty()) return explicit;
         if ("NATIONAL".equals(output.path("policyScope").asText()) && explicit.unresolved()) {
             return new PolicyQuestionScope(true, List.of());
