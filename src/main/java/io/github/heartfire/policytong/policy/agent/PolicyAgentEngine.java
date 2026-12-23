@@ -61,9 +61,18 @@ public final class PolicyAgentEngine {
 
     public Flux<Event> run(String systemPrompt, String userQuestion, List<Message> history, ChatModel model,
                            ChatOptions baseOptions, ToolRegistry registry, ToolContext context) {
+        return run(systemPrompt, userQuestion, history, model, baseOptions, registry, context, null);
+    }
+
+    /** gapPolicy 非空时：证据缺口全部被官方同事项原文覆盖后提前进入作答，并以缺口是否进展判断停滞。 */
+    public Flux<Event> run(String systemPrompt, String userQuestion, List<Message> history, ChatModel model,
+                           ChatOptions baseOptions, ToolRegistry registry, ToolContext context,
+                           EvidenceGapPolicy gapPolicy) {
         return Flux.create(sink -> {
             var sequence = new AtomicInteger();
             var documents = new LinkedHashMap<String, Document>();
+            long startedNanos = System.nanoTime();
+            long deadlineNanos = startedNanos + Math.max(1L, config.timeBudgetMs()) * 1_000_000L;
             int rounds = 0;
             int llmCalls = 0;
             int toolCalls = 0;
@@ -71,6 +80,7 @@ public final class PolicyAgentEngine {
             int duplicateCalls = 0;
             int emptyRetries = 0;
             int repeatedRounds = 0;
+            int noProgressRounds = 0;
             String lastFingerprint = null;
             boolean degraded = false;
             String stopReason = "completed";
@@ -85,16 +95,30 @@ public final class PolicyAgentEngine {
             try {
                 while (rounds < config.maxIterations()) {
                     checkActive(sink);
+                    long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000;
+                    if (remainingMs <= 0) {
+                        stopReason = "time_budget";
+                        break;
+                    }
+                    if (toolCalls >= config.maxToolCalls()) {
+                        stopReason = "tool_budget";
+                        break;
+                    }
+                    int coverageBefore = gapPolicy == null ? 0 : gapPolicy.coveredGaps(List.copyOf(documents.values()));
                     ChatResponse response;
                     try {
-                        response = callWithRetry(model, prompt(messages, toolOptions), sink);
+                        response = callWithRetry(model, prompt(messages, toolOptions), sink,
+                                Math.min(config.llmTimeoutMs(), Math.max(1L, remainingMs)));
                         llmCalls++;
                     } catch (CancellationException e) {
                         throw e;
                     } catch (RuntimeException error) {
                         if (documents.isEmpty()) throw new IllegalStateException("深度思考模型调用失败：" + safeMessage(error), error);
                         degraded = true;
-                        stopReason = "model_error";
+                        // 单次模型调用超时是按剩余预算裁剪的（callTimeout <= remaining < llmTimeout），应归为查证预算耗尽。
+                        boolean timeout = safeMessage(error).contains("超时");
+                        boolean budgetCappedTimeout = timeout && remainingMs < config.llmTimeoutMs();
+                        stopReason = budgetCappedTimeout || (deadlineNanos - System.nanoTime()) <= 0 ? "time_budget" : "model_error";
                         break;
                     }
                     if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
@@ -134,6 +158,17 @@ public final class PolicyAgentEngine {
 
                     messages.add(AssistantMessage.builder().content(text).toolCalls(calls).build());
                     var invocations = prepare(calls, registry);
+                    int beforeSize = documents.size();
+                    // 工具调用总次数预算：超出部分的调用仍要给出失败回执，保证 assistant tool_calls 与 tool 响应一一对应。
+                    int budgetLeft = Math.max(0, config.maxToolCalls() - toolCalls);
+                    boolean toolBudgetReached = invocations.size() > budgetLeft;
+                    if (toolBudgetReached) {
+                        for (int i = budgetLeft; i < invocations.size(); i++) {
+                            Invocation invocation = invocations.get(i);
+                            invocations.set(i, new Invocation(invocation.call(), invocation.tool(), invocation.callId(),
+                                    invocation.arguments(), "工具调用总次数已达上限（" + config.maxToolCalls() + "）"));
+                        }
+                    }
                     var runningSteps = new ArrayList<AgentStep>();
                     for (Invocation invocation : invocations) {
                         AgentStep running = runningStep(sequence.incrementAndGet(), invocation);
@@ -164,8 +199,32 @@ public final class PolicyAgentEngine {
                     }
                     messages.add(ToolResponseMessage.builder().responses(responses).build());
                     rounds++;
+                    int addedThisRound = documents.size() - beforeSize;
+                    boolean progressed;
+                    if (gapPolicy != null && gapPolicy.gapCount() > 0) {
+                        progressed = gapPolicy.coveredGaps(List.copyOf(documents.values())) > coverageBefore;
+                    } else {
+                        progressed = addedThisRound > 0;
+                    }
+                    noProgressRounds = progressed ? 0 : noProgressRounds + 1;
+                    if (gapPolicy != null && gapPolicy.complete(List.copyOf(documents.values()))) {
+                        stopReason = "evidence_complete";
+                        break;
+                    }
+                    if (noProgressRounds >= config.maxNoProgressRounds()) {
+                        stopReason = "no_new_evidence";
+                        break;
+                    }
+                    if (toolBudgetReached || toolCalls >= config.maxToolCalls()) {
+                        stopReason = "tool_budget";
+                        break;
+                    }
+                    if ((deadlineNanos - System.nanoTime()) <= 0) {
+                        stopReason = "time_budget";
+                        break;
+                    }
                 }
-                if (rounds >= config.maxIterations()) stopReason = "max_iterations";
+                if ("completed".equals(stopReason) && rounds >= config.maxIterations()) stopReason = "max_iterations";
                 checkActive(sink);
                 sink.next(new Finished(List.copyOf(documents.values()),
                         new Stats(rounds, llmCalls, toolCalls, failedToolCalls, duplicateCalls, degraded, stopReason)));
@@ -195,7 +254,8 @@ public final class PolicyAgentEngine {
         return new Prompt(new ArrayList<>(messages), options);
     }
 
-    private ChatResponse callWithRetry(ChatModel model, Prompt prompt, reactor.core.publisher.FluxSink<?> sink) {
+    private ChatResponse callWithRetry(ChatModel model, Prompt prompt, reactor.core.publisher.FluxSink<?> sink,
+                                       long callTimeoutMs) {
         RuntimeException last = null;
         for (int attempt = 0; attempt <= 2; attempt++) {
             if (attempt > 0) {
@@ -207,13 +267,15 @@ public final class PolicyAgentEngine {
                 }
                 checkActive(sink);
             }
+            boolean budgetCapped = callTimeoutMs < config.llmTimeoutMs();
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 Future<ChatResponse> future = executor.submit(() -> model.call(prompt));
                 try {
-                    return future.get(config.llmTimeoutMs(), TimeUnit.MILLISECONDS);
+                    return future.get(Math.max(1L, callTimeoutMs), TimeUnit.MILLISECONDS);
                 } catch (TimeoutException e) {
                     future.cancel(true);
                     last = new IllegalStateException("模型调用超时");
+                    if (budgetCapped) break;
                 } catch (InterruptedException e) {
                     future.cancel(true);
                     Thread.currentThread().interrupt();
@@ -231,7 +293,7 @@ public final class PolicyAgentEngine {
 
     private static boolean transientError(RuntimeException error) {
         String text = String.valueOf(error).toLowerCase(java.util.Locale.ROOT);
-        for (String marker : List.of("timeout", "timed out", "429", "500", "502", "503", "504", "overloaded", "too many requests", "connection reset")) {
+        for (String marker : List.of("timeout", "timed out", "超时", "429", "500", "502", "503", "504", "overloaded", "too many requests", "connection reset")) {
             if (text.contains(marker)) return true;
         }
         return false;

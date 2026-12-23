@@ -71,6 +71,7 @@ public final class SseRunCoordinator {
 
     private void execute(RunContext context, Duration timeout, Function<RunContext, String> work) {
         long startedNanos = System.nanoTime();
+        context.deadlineNanos = startedNanos + timeout.toNanos();
         context.thread.set(Thread.currentThread());
         var renewal = scheduler.scheduleWithFixedDelay(() -> {
             try {
@@ -92,7 +93,9 @@ public final class SseRunCoordinator {
             if (context.cancelled.get() || Thread.currentThread().isInterrupted()) {
                 outcome = context.cancelReason.get();
             } else {
-                log.warn("运行 {} 失败：{}", context.lease.runId(), e.getClass().getSimpleName());
+                outcome = "FAILED";
+                context.failureReason.compareAndSet(null, e.getClass().getSimpleName());
+                log.warn("运行 {} 失败 stage={} outcome=FAILED：{}", context.lease.runId(), context.stage(), e.getClass().getSimpleName());
                 try { context.emit(null, json(Map.of("type", "error", "message", "本次处理失败，请稍后重试。"))); }
                 catch (RuntimeException ignored) { }
             }
@@ -100,18 +103,36 @@ public final class SseRunCoordinator {
             renewal.cancel(false);
             deadline.cancel(false);
             context.finished.set(true);
+            long durationMs = (System.nanoTime() - startedNanos) / 1_000_000;
+            long outputChars = context.outputChars();
+            // 终态：已输出正文的超时/中断统一记为 INCOMPLETE，保留用户已看到的内容；从未输出正文的记为 TIMED_OUT。
+            String doneStatus = outcome;
+            if ("TIMED_OUT".equals(outcome) && outputChars > 0) doneStatus = "INCOMPLETE";
+            if (!"COMPLETED".equals(outcome)) {
+                context.attribute("stage", context.stage());
+                if (context.failureReason.get() != null) context.attribute("failureReason", context.failureReason.get());
+                log.warn("run.finish traceId={} mode={} outcome={} stage={} durationMs={} outputChars={} reason={}",
+                        context.lease.runId(), context.attributes.getOrDefault("mode", "unknown"), doneStatus,
+                        context.stage(), durationMs, outputChars, context.failureReason.get() == null ? context.cancelReason.get() : context.failureReason.get());
+            }
             // 工作已停止，清除中断标记后释放名额。
             Thread.interrupted();
             // 等执行者退出再释放名额，避免断开后并发超限。
             finishLease(context.lease, outcome);
-            recordMetrics(context, outcome, (System.nanoTime() - startedNanos) / 1_000_000);
-            if (!context.cancelled.get()) {
-                try {
-                    context.emitter.send(SseEmitter.event().name("done").data(Map.of("status", outcome)));
-                    context.emitter.send("[DONE]");
-                } catch (IOException | IllegalStateException ignored) { }
-                context.emitter.complete();
-            }
+            recordMetrics(context, outcome, durationMs);
+            try {
+                Map<String, Object> done = new java.util.LinkedHashMap<>();
+                done.put("status", doneStatus);
+                done.put("runId", context.lease.runId());
+                if (!"COMPLETED".equals(doneStatus)) {
+                    String reason = context.failureReason.get() != null ? context.failureReason.get() : context.cancelReason.get();
+                    if (reason != null) done.put("reason", reason);
+                    done.put("stage", context.stage());
+                }
+                context.emitter.send(SseEmitter.event().name("done").data(done));
+                context.emitter.send("[DONE]");
+            } catch (IOException | RuntimeException ignored) { }
+            try { context.emitter.complete(); } catch (RuntimeException ignored) { }
             context.thread.set(null);
             Thread.interrupted();
         }
@@ -125,9 +146,26 @@ public final class SseRunCoordinator {
         private final AtomicReference<String> cancelReason = new AtomicReference<>("CANCELLED");
         private final AtomicReference<Thread> thread = new AtomicReference<>();
         private final java.util.Map<String, String> attributes = new java.util.concurrent.ConcurrentHashMap<>();
+        private final AtomicReference<String> failureReason = new AtomicReference<>();
+        private volatile long deadlineNanos = Long.MAX_VALUE;
 
         public void attribute(String key, String value) {
             if (key != null && value != null) attributes.put(key, value);
+        }
+        public void failureReason(String reason) {
+            if (reason != null && !reason.isBlank()) failureReason.compareAndSet(null, reason);
+        }
+        public String stage() {
+            return attributes.getOrDefault("stage", "unknown");
+        }
+        /** 当前运行剩余总预算毫秒；预算未知时返回 0 表示未知。 */
+        public long remainingMillis() {
+            if (deadlineNanos == Long.MAX_VALUE) return 0L;
+            return Math.max(0L, (deadlineNanos - System.nanoTime()) / 1_000_000);
+        }
+        private long outputChars() {
+            try { return Long.parseLong(attributes.getOrDefault("outputChars", "0")); }
+            catch (NumberFormatException ignored) { return 0L; }
         }
         private volatile Runnable cancellationHook = () -> { };
 
@@ -152,7 +190,7 @@ public final class SseRunCoordinator {
             cancellationHook.run();
             Thread running = thread.get();
             if (running != null) running.interrupt();
-            try { emitter.complete(); } catch (RuntimeException ignored) { }
+            // 不在这里立即 complete；执行线程退出时统一发送带 status/reason 的 done 终态再关闭连接。
         }
     }
 
@@ -166,6 +204,7 @@ public final class SseRunCoordinator {
             long outputChars = 0;
             try { outputChars = Long.parseLong(context.attributes.getOrDefault("outputChars", "0")); }
             catch (NumberFormatException ignored) { }
+            context.attributes.put("stage", context.stage());
             metrics.record(new RunMetricsRecorder.RunObservation(
                     context.lease.runId(), java.util.Map.copyOf(context.attributes), outcome, durationMs, outputChars));
         } catch (RuntimeException ignored) { }

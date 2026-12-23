@@ -39,9 +39,12 @@ public class PolicyResearchService {
 
     @org.springframework.beans.factory.annotation.Autowired
     public PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools,
-                                 @org.springframework.beans.factory.annotation.Value("${policy.research.max-iterations:6}") int maxIterations) {
+                                 @org.springframework.beans.factory.annotation.Value("${policy.research.max-iterations:6}") int maxIterations,
+                                 @org.springframework.beans.factory.annotation.Value("${policy.research.max-tool-calls:8}") int maxToolCalls,
+                                 @org.springframework.beans.factory.annotation.Value("${policy.research.time-budget-ms:60000}") long timeBudgetMs) {
         this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
-                120_000L, 60_000L, 8_000, 4, 2));
+                120_000L, 60_000L, 8_000, 4, 2,
+                maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2));
     }
 
     private PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools, AgentConfig config) {
@@ -67,7 +70,9 @@ public class PolicyResearchService {
         LocalDate requestDate = asOf == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : asOf;
         String systemPrompt = PromptRegistry.render(AGENT_PROMPT, Map.of("asOf", requestDate.toString()));
         var context = new ToolContext(scope, requestDate, currentQuestion, requestedRegion);
-        return engine.run(systemPrompt, question, List.<Message>of(), model, options, registry, context)
+        var stopPolicy = new ResearchStopPolicy(currentQuestion, requestedRegion);
+        long startedNanos = System.nanoTime();
+        return engine.run(systemPrompt, question, List.<Message>of(), model, options, registry, context, stopPolicy)
                 .concatMap(event -> switch (event) {
                     case PolicyAgentEngine.ToolStart start -> Flux.just(new Trace(start.step()));
                     case PolicyAgentEngine.ToolEnd end -> Flux.just(new Trace(end.step()));
@@ -80,6 +85,9 @@ public class PolicyResearchService {
                         diagnostics.put("agentDuplicateCalls", finished.stats().duplicateCalls());
                         diagnostics.put("agentDegraded", finished.stats().degraded());
                         diagnostics.put("agentStopReason", finished.stats().stopReason());
+                        diagnostics.put("agentGapCount", stopPolicy.gapCount());
+                        diagnostics.put("agentCoveredGaps", stopPolicy.coveredGaps(finished.documents()));
+                        diagnostics.put("agentMs", (System.nanoTime() - startedNanos) / 1_000_000);
                         var bundle = evidenceService.assembleAgentEvidence(question, currentQuestion, requestDate,
                                 finished.documents(), evidenceService.searchLimit(), requestedRegion, diagnostics);
                         yield Flux.just(new Result(bundle));

@@ -161,6 +161,95 @@ class PolicyAgentEngineTest {
         assertTrue(ends.stream().allMatch(e -> e.success()));
     }
 
+    @Test void stopsAfterTwoRoundsWithoutNewEvidence() {
+        var calls = new AtomicInteger();
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q1\"}"),
+                ScriptedModel.toolCall("c2", "search_knowledge", "{\"query\":\"q2\"}"),
+                ScriptedModel.toolCall("c3", "search_knowledge", "{\"query\":\"q3\"}"));
+        // echoTool 始终返回同一个文档 id，后两轮没有新增证据。
+        var events = new PolicyAgentEngine(AgentConfig.defaults())
+                .run("系统", "问题", List.of(), model, null,
+                        new ToolRegistry(List.of(echoTool("search_knowledge", calls, "same-doc"))), CONTEXT)
+                .collectList().block();
+        // 第 1 轮新增证据算进展，第 2、3 轮连续没有新增后停止。
+        assertEquals(3, calls.get());
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertEquals("no_new_evidence", finished.stats().stopReason());
+        assertEquals(3, finished.stats().rounds());
+    }
+
+    @Test void stopsWhenToolBudgetIsExhausted() {
+        var calls = new AtomicInteger();
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q1\"}"),
+                ScriptedModel.toolCall("c2", "search_knowledge", "{\"query\":\"q2\"}"),
+                ScriptedModel.toolCall("c3", "search_knowledge", "{\"query\":\"q3\"}"));
+        var config = new AgentConfig(6, 10_000, 10_000, 4_000, 4, 2, 2, 60_000, 2);
+        final int[] docSeq = {0};
+        AgentTool uniqueTool = new AgentTool() {
+            @Override public String name() { return "search_knowledge"; }
+            @Override public String description() { return "测试工具"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\"}"; }
+            @Override public ToolResult execute(ToolContext ctx, com.fasterxml.jackson.databind.JsonNode args) {
+                calls.incrementAndGet();
+                return ToolResult.ok("ok", List.of(Document.builder().id("doc-" + (++docSeq[0])).text("证据").build()));
+            }
+        };
+        var events = new PolicyAgentEngine(config)
+                .run("系统", "问题", List.of(), model, null, new ToolRegistry(List.of(uniqueTool)), CONTEXT)
+                .collectList().block();
+        assertEquals(2, calls.get());
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertEquals("tool_budget", finished.stats().stopReason());
+        assertEquals(2, finished.stats().toolCalls());
+    }
+
+    @Test void stopsWhenEvidenceGapsAreCovered() {
+        var calls = new AtomicInteger();
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q1\"}"),
+                ScriptedModel.toolCall("c2", "search_knowledge", "{\"query\":\"q2\"}"));
+        EvidenceGapPolicy policy = new EvidenceGapPolicy() {
+            @Override public int gapCount() { return 1; }
+            @Override public int coveredGaps(List<Document> documents) {
+                return documents.stream().anyMatch(d -> "same-doc".equals(d.getId())) ? 1 : 0;
+            }
+        };
+        var events = new PolicyAgentEngine(AgentConfig.defaults())
+                .run("系统", "问题", List.of(), model, null,
+                        new ToolRegistry(List.of(echoTool("search_knowledge", calls, "same-doc"))), CONTEXT, policy)
+                .collectList().block();
+        assertEquals(1, calls.get());
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertEquals("evidence_complete", finished.stats().stopReason());
+        assertEquals(1, finished.stats().rounds());
+    }
+
+    @Test void stopsWhenTimeBudgetIsExhausted() {
+        var calls = new AtomicInteger();
+        final int[] responses = {0};
+        ChatModel slowSecond = new ChatModel() {
+            @Override public ChatResponse call(Prompt request) {
+                responses[0]++;
+                if (responses[0] == 1) return ScriptedModel.response(
+                        ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q1\"}"));
+                try { Thread.sleep(2_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return ScriptedModel.response(new AssistantMessage("结束"));
+            }
+            @Override public Flux<ChatResponse> stream(Prompt request) { return Flux.just(call(request)); }
+        };
+        var config = new AgentConfig(4, 10_000, 10_000, 4_000, 4, 2, 8, 150, 2);
+        var events = new PolicyAgentEngine(config)
+                .run("系统", "问题", List.of(), slowSecond, null,
+                        new ToolRegistry(List.of(echoTool("search_knowledge", calls, "doc-1"))), CONTEXT)
+                .collectList().block();
+        assertEquals(1, calls.get());
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertEquals("time_budget", finished.stats().stopReason());
+        assertTrue(finished.stats().degraded());
+    }
+
     private static AgentTool parallelTool(String name, CountDownLatch latch) {
         return new AgentTool() {
             @Override public String name() { return name; }

@@ -16,6 +16,26 @@ export function evidenceLocation(value = '') {
   return location
 }
 
+
+/** 统一把发布日期格式化为 YYYY-MM-DD；带时区的 ISO 时间按北京时间取日期。 */
+export function formatDate(value) {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(text) && /^\d{4}-\d{2}-\d{2}[T ]/.test(text)) {
+    const date = new Date(text)
+    if (!Number.isNaN(date.getTime())) {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(date)
+      const pick = (type) => parts.find((part) => part.type === type)?.value || ''
+      if (pick('year')) return `${pick('year')}-${pick('month')}-${pick('day')}`
+    }
+  }
+  const match = text.match(/(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/)
+  if (match) return `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`
+  return text.length > 10 ? text.slice(0, 10) : text
+}
+
 const EFFECTIVENESS_LABELS = {
   EFFECTIVE: '已施行',
   NOT_YET_EFFECTIVE: '尚未施行',

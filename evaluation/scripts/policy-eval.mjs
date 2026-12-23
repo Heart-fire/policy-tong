@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * 政策通固定评测基线脚本
- * 用法：node evaluation/scripts/policy-eval.mjs [--case id] [--cases id1,id2] [--category 类别] [--difficulty easy|medium|hard] [--model deepseek-flash] [--concurrency 2] [--out file]
+ * 用法：node evaluation/scripts/policy-eval.mjs [--case id] [--cases id1,id2] [--category 类别] [--difficulty easy|medium|hard] [--model deepseek-flash] [--concurrency 2] [--repeat N] [--out file]
+ * --repeat 对每个用例重复执行 N 次（结果中用 run 标记第几次），用于观察稳定性与中位耗时。
+ * 报告会保存服务端 metrics 事件中的查证/生成阶段耗时与 Agent 轮次诊断，便于定位超时与无效查证。
  * --concurrency 默认 2，需不超过后端 policy.runtime.max-concurrent-runs（本地配置为 2），否则多余请求会被限流拒绝。
  * 每题支持：expectedKeywordGroups（每组至少命中一个）、forbiddenPatterns（不得命中的正则）、
  * expectedSourceAnyOf（证据来源中至少一个 source 的 title/url/text 命中标记）、
@@ -26,6 +28,7 @@ const onlyCase = opt('--case', '')
 const onlyCases = opt('--cases', '').split(',').map((s) => s.trim()).filter(Boolean)
 const onlyCategory = opt('--category', '')
 const onlyDifficulty = opt('--difficulty', '')
+const repeat = Math.max(1, Math.min(10, Number(opt('--repeat', '1')) || 1))
 const datasetFile = opt('--dataset', 'policy-eval-set.json')
 const dataset = JSON.parse(fs.readFileSync(path.isAbsolute(datasetFile) ? datasetFile : path.join(root, 'evaluation', datasetFile), 'utf8'))
 const cases = dataset.cases.filter((c) => (!onlyCase || c.id === onlyCase)
@@ -80,24 +83,40 @@ async function runCase(c, cookie) {
   let text = ''
   let sources = []
   let doneStatus = ''
+  let doneReason = ''
   let errorMessage = ''
+  let metrics = null
+  let firstTextMs = null
+  const stepEvents = []
   const handleEvent = () => {
     if (!dataLines.length) { eventName = ''; return }
     const data = dataLines.join('\n')
     if (eventName === 'sources') {
       try { sources = JSON.parse(data) } catch { sources = [] }
     } else if (eventName === 'done') {
-      try { doneStatus = JSON.parse(data).status || '' } catch { doneStatus = '' }
-    } else if (eventName === 'run') {
-      // 运行控制事件，不计入回答正文
+      try {
+        const done = JSON.parse(data)
+        doneStatus = done.status || ''
+        doneReason = done.reason || ''
+      } catch { doneStatus = '' }
+    } else if (eventName === 'metrics') {
+      try { metrics = JSON.parse(data) } catch { metrics = null }
+    } else if (eventName === 'step' || eventName === 'research_step') {
+      try { stepEvents.push({ event: eventName, data: JSON.parse(data) }) } catch { /* 忽略步骤事件解析失败 */ }
+    } else if (eventName === 'run' || eventName === 'persisted') {
+      // 运行控制与持久化事件，不计入回答正文
     } else if (data === '[DONE]') {
       // 流结束标记
     } else if (!eventName) {
       try {
         const parsed = JSON.parse(data)
         if (parsed && parsed.type === 'error') errorMessage = parsed.message || data
-        else text += data
+        else {
+          if (firstTextMs === null && data.trim()) firstTextMs = Date.now() - started
+          text += data
+        }
       } catch {
+        if (firstTextMs === null && data.trim()) firstTextMs = Date.now() - started
         text += data
       }
     }
@@ -177,39 +196,59 @@ async function runCase(c, cookie) {
   const evidenceOk = !c.requireCitations || (citations > 0 && sourceList.length > 0 && invalidCitations.length === 0)
   const pass = completed && missing.length === 0 && forbiddenHits.length === 0 && evidenceOk
     && sourceMatched !== false && effectiveStatusMatched !== false
+  const diagnostics = metrics && typeof metrics.diagnostics === 'object' ? metrics.diagnostics : null
+  const phaseMs = metrics ? {
+    researchMs: metrics.researchMs ?? null,
+    retrievalMs: metrics.retrievalMs ?? null,
+    generationMs: metrics.generationMs ?? null,
+    sourcesMs: metrics.sourcesMs ?? null,
+    modelFirstChunkMs: metrics.modelFirstChunkMs ?? null,
+    userFirstTextMs: metrics.userFirstTextMs ?? null,
+    firstTextAtMs: metrics.firstTextAtMs ?? null,
+    lastTextAtMs: metrics.lastTextAtMs ?? null,
+    tailMs: metrics.tailMs ?? null,
+    totalMs: metrics.totalMs ?? null
+  } : null
   return {
-    id: c.id, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, question: c.question, asOf: c.asOf || null, pass, completed, doneStatus, error: errorMessage || null,
+    id: c.id, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, question: c.question, asOf: c.asOf || null, pass, completed, doneStatus, doneReason: doneReason || null, error: errorMessage || null,
     keywordHits: hits, keywordMissing: missing, forbiddenHits, sourceMatched, effectiveStatusMatched,
     citations, citationIds, invalidCitations, sources: sourceList.length,
-    textChars: text.length, latencyMs, answer: text, sourceList
+    textChars: text.length, latencyMs, firstTextMs,
+    agentRounds: diagnostics?.agentRounds ?? null, agentToolCalls: diagnostics?.agentToolCalls ?? null,
+    agentStopReason: diagnostics?.agentStopReason ?? null, agentDegraded: diagnostics?.agentDegraded ?? null,
+    phaseMs, diagnostics, stepCount: stepEvents.length,
+    answer: text, sourceList
   }
 }
 
 const cookie = await login()
 const concurrency = Math.max(1, Number(opt('--concurrency', '2')) || 2)
-const results = new Array(cases.length)
+const jobs = []
+for (let run = 1; run <= repeat; run++) for (const c of cases) jobs.push({ c, run })
+const results = new Array(jobs.length)
 let cursor = 0
 async function worker() {
-  while (cursor < cases.length) {
+  while (cursor < jobs.length) {
     const index = cursor++
-    const c = cases[index]
+    const { c, run } = jobs[index]
     if (c.requireLogin && !cookie) {
-      results[index] = { id: c.id, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, pass: false, skipped: true, reason: '需要设置 EVAL_USERNAME/EVAL_PASSWORD 登录后运行' }
+      results[index] = { id: c.id, run, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, pass: false, skipped: true, reason: '需要设置 EVAL_USERNAME/EVAL_PASSWORD 登录后运行' }
       console.log(`SKIP ${c.id} [${c.category || c.mode}/${c.mode}] 需要设置 EVAL_USERNAME/EVAL_PASSWORD 登录后运行`)
       continue
     }
     try {
       const r = await runCase(c, cookie)
+      r.run = run
       results[index] = r
-      const detail = `完成=${r.completed} 引用=${r.citations}/${r.sources} 无效引用=${(r.invalidCitations || []).length} 缺失关键词组=${(r.keywordMissing || []).join(' ; ') || '-'} 禁用命中=${(r.forbiddenHits || []).join(' ; ') || '-'}${r.sourceMatched === null ? '' : ` 来源匹配=${r.sourceMatched}`}${r.effectiveStatusMatched === null ? '' : ` 时效状态匹配=${r.effectiveStatusMatched}`} 耗时=${r.latencyMs}ms`
-      console.log(`${r.pass ? 'PASS' : r.skipped ? 'SKIP' : 'FAIL'} ${r.id} [${r.difficulty || 'medium'}/${c.category || r.mode}/${r.mode}] ${r.skipped ? r.reason : detail}`)
+      const detail = `完成=${r.completed} 引用=${r.citations}/${r.sources} 无效引用=${(r.invalidCitations || []).length} 缺失关键词组=${(r.keywordMissing || []).join(' ; ') || '-'} 禁用命中=${(r.forbiddenHits || []).join(' ; ') || '-'}${r.sourceMatched === null ? '' : ` 来源匹配=${r.sourceMatched}`}${r.effectiveStatusMatched === null ? '' : ` 时效状态匹配=${r.effectiveStatusMatched}`} 轮次=${r.agentRounds ?? '-'} 工具=${r.agentToolCalls ?? '-'} 停止=${r.agentStopReason ?? '-'} 查证=${r.phaseMs?.researchMs ?? '-'}ms 生成=${r.phaseMs?.generationMs ?? '-'}ms 尾段=${r.phaseMs?.tailMs ?? '-'}ms 首段=${r.firstTextMs ?? '-'}ms 耗时=${r.latencyMs}ms`
+      console.log(`${r.pass ? 'PASS' : r.skipped ? 'SKIP' : 'FAIL'} ${r.id}#${run} [${r.difficulty || 'medium'}/${c.category || r.mode}/${r.mode}] ${r.skipped ? r.reason : detail}`)
     } catch (e) {
-      results[index] = { id: c.id, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, pass: false, error: String(e?.message || e) }
-      console.log(`ERROR ${c.id}: ${e?.message || e}`)
+      results[index] = { id: c.id, run, category: c.category, difficulty: c.difficulty || 'medium', mode: c.mode, model, pass: false, error: String(e?.message || e) }
+      console.log(`ERROR ${c.id}#${run}: ${e?.message || e}`)
     }
   }
 }
-await Promise.all(Array.from({ length: Math.min(concurrency, cases.length) }, worker))
+await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker))
 const passed = results.filter((r) => r.pass).length
 const skipped = results.filter((r) => r.skipped).length
 const byCategory = {}
@@ -234,6 +273,7 @@ const summary = {
   datasetVersion: dataset.version,
   model,
   ranAt: new Date().toISOString(),
+  repeat,
   total: results.length,
   passed,
   failed: results.length - passed - skipped,

@@ -133,6 +133,22 @@ class PolicyEvidenceServiceTest {
                         .map(PolicyEvidenceService.Evidence::title).toList());
     }
 
+    @Test void crossProvinceDocumentsAreFilteredWhileKeepingLocalOfficialGuides() {
+        var service = serviceReturning(List.of(
+                new Document("北京市就业援助政策正文", Map.of("title", "北京市人力资源和社会保障局关于就业援助的通知",
+                        "source_url", "https://www.beijing.gov.cn/a")),
+                new Document("杭州灵活就业补贴材料正文", Map.of("title", "杭州市灵活就业社保补贴办法",
+                        "source_url", "https://www.hangzhou.gov.cn/a")),
+                new Document("西湖区办事指南正文", Map.of("title", "@灵活就业人员：办理参保、领社保补贴，指南来了→",
+                        "issuing_organs", "杭州市西湖区人民政府",
+                        "source_url", "https://www.hzxh.gov.cn/a"))));
+
+        var bundle = service.retrieve("杭州市西湖区灵活就业社保补贴需要什么材料？", DAY);
+
+        assertEquals(List.of("杭州市灵活就业社保补贴办法", "@灵活就业人员：办理参保、领社保补贴，指南来了→"),
+                bundle.evidence().stream().map(PolicyEvidenceService.Evidence::title).toList());
+    }
+
     @Test void abolitionNoticeMarksAbolishedDocumentInSameEvidenceAndContextShowsWrittenDate() {
         Map<String, Object> noticeMeta = new java.util.HashMap<>();
         noticeMeta.put("document_id", "notice-1");

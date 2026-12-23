@@ -43,20 +43,63 @@ final class PolicyRegionScope {
      * 上级机关（如省级/市级部门）发文、地区字段为上级或资料含多个地区时保留，交给适用范围判断。
      */
     static boolean isOtherRegion(String requested, String region, String title, String issuingOrgans, Set<String> knownRegions) {
+        return isOtherRegion(requested, region, title, issuingOrgans, knownRegions, Set.of());
+    }
+
+    /**
+     * 同 {@link #isOtherRegion(String, String, String, String, Set)}，额外结合本轮问题里明确出现的地区链过滤跨省/跨市无关资料。
+     * 例如问题“杭州市西湖区…”时，问题地区集合含杭州市；上级/同级资料若写明“北京市”，与杭州市同级冲突，应判为其他地区。
+     * 只提到“海淀区”时没有出现冲突的市级地区，仍保留“北京市”资料，避免误杀上级政策。
+     */
+    static boolean isOtherRegion(String requested, String region, String title, String issuingOrgans,
+                                 Set<String> knownRegions, Set<String> questionRegions) {
         if (requested == null) return false;
         int requestedLevel = level(requested);
         Set<String> docRegions = new LinkedHashSet<>();
-        addAtLevel(docRegions, last(leadingRegions(region)), requestedLevel);
-        addAtLevel(docRegions, last(leadingRegions(title)), requestedLevel);
+        Set<String> higherRegions = new LinkedHashSet<>();
+        collectTokens(leadingRegions(region), requestedLevel, docRegions, higherRegions);
+        collectTokens(leadingRegions(title), requestedLevel, docRegions, higherRegions);
         for (String rawOrgan : issuingOrgans == null ? new String[0] : issuingOrgans.split("、")) {
             var tokens = leadingRegions(rawOrgan);
             if (tokens.isEmpty()) continue;
             String jurisdiction = tokens.getLast();
             int organLevel = level(jurisdiction);
-            if (organLevel < requestedLevel) return false;
+            if (organLevel < requestedLevel) {
+                // 上级机关保留前提：与问题中出现的同级地区不冲突；冲突时继续按普通资料参与判定。
+                if (compatibleHigher(jurisdiction, questionRegions)) return false;
+                higherRegions.add(jurisdiction);
+                collectTokens(tokens, requestedLevel, docRegions, higherRegions);
+                continue;
+            }
+            collectTokens(tokens, requestedLevel, docRegions, higherRegions);
             if (organLevel == requestedLevel) docRegions.add(jurisdiction);
         }
-        return docRegions.size() == 1 && !docRegions.contains(requested);
+        if (docRegions.size() > 1) return false;
+        if (docRegions.size() == 1) return !docRegions.contains(requested);
+        if (!higherRegions.isEmpty()) {
+            return higherRegions.stream().noneMatch(higher -> compatibleHigher(higher, questionRegions));
+        }
+        return false;
+    }
+
+    private static void collectTokens(List<String> tokens, int requestedLevel,
+                                      Set<String> docRegions, Set<String> higherRegions) {
+        for (String token : tokens) {
+            int tokenLevel = level(token);
+            if (tokenLevel == requestedLevel) docRegions.add(token);
+            else if (tokenLevel < requestedLevel) higherRegions.add(token);
+        }
+    }
+
+    /** 上级/同城地区与问题中明确出现的地区是否兼容；问题未提及其他同级地区时保守保留。 */
+    private static boolean compatibleHigher(String higher, Set<String> questionRegions) {
+        if (questionRegions == null || questionRegions.isEmpty()) return true;
+        if (questionRegions.contains(higher)) return true;
+        int higherLevel = level(higher);
+        for (String mentioned : questionRegions) {
+            if (mentioned != null && level(mentioned) == higherLevel && !mentioned.equals(higher)) return false;
+        }
+        return true;
     }
 
     /** 识别一段文本中提到的地区：优先使用知识库地区字典，字典为空或未命中时按行政区划后缀回退解析。 */

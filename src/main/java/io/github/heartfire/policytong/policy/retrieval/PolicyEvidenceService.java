@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
@@ -110,22 +111,32 @@ public class PolicyEvidenceService {
 
     /** 深度思考 search_knowledge 工具：在授权库范围内混合检索并按请求地区过滤。 */
     public List<Document> searchForAgent(String query, int limit, KbScope scope, String requestedRegion) {
+        return searchForAgent(query, limit, scope, requestedRegion, null);
+    }
+
+    /** 带本轮原问题的检索过滤：用问题里的地区链排除跨省/跨市无关资料（如杭州问题中的北京文件）。 */
+    public List<Document> searchForAgent(String query, int limit, KbScope scope, String requestedRegion,
+                                         String currentQuestion) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
-        List<Document> documents = searchDocuments(query, query, limit, scope);
+        var documents = searchDocuments(query, query, limit, scope);
         if (requestedRegion == null) return documents;
         Set<String> known = knownRegions.get();
+        Set<String> questionRegions = PolicyRegionScope.regionsIn(currentQuestion, known);
         return documents.stream().filter(document -> {
             Map<String, Object> metadata = document.getMetadata();
             return !PolicyRegionScope.isOtherRegion(requestedRegion, value(metadata, "region", ""),
-                    value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")), known);
+                    value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")),
+                    known, questionRegions);
         }).toList();
     }
 
     /** 深度思考证据组装：把各工具收集到的资料（含网页来源）统一过滤、去重、编号与裁剪。 */
     public Bundle assembleAgentEvidence(String query, String currentQuestion, LocalDate asOf, List<Document> documents,
                                         int limit, String requestedRegion, Map<String, Object> diagnostics) {
+        var target = diagnostics == null ? new java.util.LinkedHashMap<String, Object>() : diagnostics;
+        target.put("agentOrdering", true);
         return assemble(query, currentQuestion, asOf == null ? todayAsOf() : asOf, documents, limit,
-                requestedRegion, diagnostics == null ? new java.util.LinkedHashMap<>() : diagnostics);
+                requestedRegion, target);
     }
 
     private static final Pattern HISTORICAL_OR_VALIDITY_INTENT =
@@ -280,18 +291,27 @@ public class PolicyEvidenceService {
         int rawCount = documents == null ? 0 : documents.size();
         diagnostics.put("candidateCount", rawCount);
         if (requestedDistrict != null) {
+            Set<String> questionRegions = PolicyRegionScope.regionsIn(originalQuestion, knownRegions.get());
             documents = documents.stream().filter(document -> {
                 Map<String, Object> metadata = document.getMetadata();
                 return !PolicyRegionScope.isOtherRegion(requestedDistrict, value(metadata, "region", ""),
                         value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")),
-                        knownRegions.get());
+                        knownRegions.get(), questionRegions);
             }).toList();
         }
         diagnostics.put("afterDistrictCount", documents.size());
         diagnostics.put("districtFilteredCount", rawCount - documents.size());
         if (!HISTORICAL_OR_VALIDITY_INTENT.matcher(originalQuestion == null ? "" : originalQuestion).matches()) {
+            boolean agentOrdering = Boolean.TRUE.equals(diagnostics.get("agentOrdering"));
+            String relevanceQuestion = originalQuestion == null ? "" : originalQuestion;
             documents = documents.stream()
-                    .sorted(Comparator.comparingInt(document -> rank(effectiveness(document.getMetadata(), asOf))))
+                    .sorted((left, right) -> {
+                        int byEffectiveness = Integer.compare(rank(effectiveness(left.getMetadata(), asOf)),
+                                rank(effectiveness(right.getMetadata(), asOf)));
+                        if (byEffectiveness != 0 || !agentOrdering) return byEffectiveness;
+                        // 同一时效档内，优先把直接回答本轮问题的官方原文/指南/效力通知送进证据预算。
+                        return Integer.compare(relevanceScore(right, relevanceQuestion), relevanceScore(left, relevanceQuestion));
+                    })
                     .toList();
         }
         // HTML 与附件可能重复同一片段，先按去空白文本去重。
@@ -406,6 +426,41 @@ public class PolicyEvidenceService {
 
     private static String dedupKey(String text) {
         return text == null ? "" : text.replaceAll("[\\s\\u3000]+", "");
+    }
+
+    private static final List<String[]> ASPECT_SIGNALS = List.of(
+            new String[]{"材料|带什么|证件|清单|提交", "材料|身份证|户口本|户口簿|银行卡|社保卡|提交|原件|复印件|申请表"},
+            new String[]{"条件|资格|符合|能不能|申请", "第二条|第三条|条件|资格|对象|周岁|登记失业|灵活就业登记|缴费|未享受"},
+            new String[]{"地点|哪里办|在哪办|线下|受理|窗口", "便民服务中心|政务大厅|政务服务大厅|受理地点|办理地点|街道|窗口"},
+            new String[]{"有效|效力|废止|失效|现行|施行|生效", "废止|失效|施行|生效|有效期"},
+            new String[]{"期限|享受期|累计|多久", "期限|累计|享受|最长|年|月"},
+            new String[]{"金额|标准|多少|补贴", "标准|金额|元|每人|每月"});
+
+    /** 证据片段与本轮问题的匹配程度：直接覆盖问题所问方面的条款、官方指南优先。 */
+    private static int relevanceScore(Document document, String question) {
+        if (document == null || question == null || question.isBlank()) return 0;
+        Map<String, Object> metadata = document.getMetadata() == null ? Map.of() : document.getMetadata();
+        String title = value(metadata, "title", "");
+        String text = document.getText() == null ? "" : document.getText();
+        String haystack = title + "\n" + text;
+        int score = 0;
+        for (String[] signals : ASPECT_SIGNALS) {
+            if (!Pattern.compile(signals[0]).matcher(question).find()) continue;
+            Matcher matcher = Pattern.compile(signals[1]).matcher(haystack);
+            int hits = 0;
+            while (matcher.find() && hits < 4) hits++;
+            if (hits > 0) score += 3 + hits;
+        }
+        for (String topic : new ResearchStopPolicy(question, null).topicTerms()) {
+            if (topic.length() >= 2 && (title.contains(topic) || text.contains(topic))) score += 2;
+        }
+        String url = value(metadata, "source_url", "");
+        boolean official = !"WEB".equalsIgnoreCase(value(metadata, "source_kind", ""))
+                || (url.contains("://") && url.toLowerCase(java.util.Locale.ROOT).contains(".gov.cn"));
+        if (official) score += 2;
+        if (title.matches(".*(办事指南|服务指南|申报指南|办理指南).*")) score += 2;
+        if (title.matches(".*(废止|失效).*") && question.matches(".*(有效|效力|废止|失效|现行).*")) score += 2;
+        return score;
     }
 
     private static PolicyEffectiveness effectiveness(Map<String, Object> metadata, LocalDate asOf) {

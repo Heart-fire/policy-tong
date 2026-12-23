@@ -7,9 +7,10 @@
 实现上参考 WeKnora AgentEngine 的核心执行机制，采用**受控 ReAct 工具循环**：
 
 - 模型通过 function calling 自主选择工具（知识库检索、原文读取、联网搜索、网页抓取）；
-- 服务端控制工具执行、超时、输出截断、重复调用、最大迭代与降级；
-- 工具收集的证据统一进入证据池，最终按政策分析提示词流式生成带 `[E#]` 引用的回答；
-- 工具调用过程以 `step` 事件实时展示在页面「回答路径」中。
+- 服务端控制轮数、工具总次数、查证时间预算、超时、输出截断、重复调用、证据缺口停止与降级；
+- 工具收集的证据统一进入证据池，组装时按问题与地区过滤并按相关度排序，最终按政策分析提示词流式生成带 `[E#]` 引用的回答；
+- 最终生成阶段有首块/流空闲超时；已输出正文时超时不自动重跑，保留内容并标记 `INCOMPLETE`；
+- 工具调用过程以 `step` 事件实时展示在页面「回答路径」中；引用原文弹窗显著展示 `发布日期 YYYY-MM-DD`。
 
 快速回答仍保持固定确定性链路，不开放模型自主工具调用；深度思考才进入 Agent 循环。
 
@@ -23,17 +24,18 @@ flowchart TD
     C -->|SMALL_TALK| S["不检索<br/>small-talk 提示词自然回复"]:::output
     C -->|指代不明| Q["sources=[]，追问具体事项"]:::output
     C -->|POLICY| D["PolicyResearchService.investigate<br/>system/research-agent + ToolContext<br/>kbScope / 基准日 / 请求地区"]:::agent
-    D --> E["PolicyAgentEngine ReAct 循环<br/>最多 6 轮"]:::agent
+    D --> E["PolicyAgentEngine ReAct 循环<br/>最多 6 轮 / 工具 ≤8 次 / 查证预算 60s"]:::agent
     E --> F["① Think：模型 function calling<br/>（框架自动工具执行关闭）"]:::generate
-    F -->|返回 tool_calls| G["② Analyze：空回复重试 / 重复响应检测<br/>最大迭代判断"]:::decision
+    F -->|返回 tool_calls| G["② Analyze：空回复重试 / 重复响应 / 预算判断"]:::decision
     G --> H["③ Act：只读工具同轮并行<br/>超时 / 异常 / 重复调用 → tool 结果"]:::generate
-    H --> I["④ Observe：追加 assistant(tool_calls)<br/>与 tool 消息，证据入池"]:::agent
-    I --> E
-    F -->|无 tool_calls 或达到上限/异常| J["Finished：保留已收集证据<br/>返回统计信息"]:::agent
-    J --> K["PolicyEvidenceService 统一组装<br/>地域过滤 / 时效 / 去重 / 预算 / E 编号"]:::assemble
+    H --> I["④ Observe：追加 assistant(tool_calls) 与 tool 消息<br/>证据入池，按缺口进展与覆盖判断"]:::agent
+    I -->|缺口未完成且未停| E
+    I -->|evidence_complete / no_new_evidence / 预算耗尽| J["Finished：保留已收集证据与停止原因"]:::agent
+    F -->|无 tool_calls 或达到上限/异常| J
+    J --> K["PolicyEvidenceService 统一组装<br/>跨省地区过滤 / 时效 / 去重 / 相关度排序 / 18000 字符预算 / E 编号"]:::assemble
     K -->|无有效证据| L["不调用模型，返回资料缺口"]:::stop
-    K -->|有证据| M["beijing-policy-analysis 提示词<br/>流式生成分析回答"]:::generate
-    M --> N["CitationCorrector 引用纠正<br/>SSE step / sources / 正文 / metrics / persisted"]:::output
+    K -->|有证据| M["research.md 提示词流式生成<br/>多政策口径 / 初核 / 区县缺口声明 / [E#] 引用"]:::generate
+    M --> N["首块 60s / 空闲 30s 超时；未输出正文可重试一次<br/>CitationCorrector + SSE step/sources/正文/metrics/persisted/done"]:::output
 
     classDef entry fill:#E3F2FD,stroke:#1565C0
     classDef guard fill:#FFF8E1,stroke:#F9A825
@@ -47,26 +49,36 @@ flowchart TD
 
 ## 3. ReAct 循环阶段
 
-对应代码：`policy/agent/PolicyAgentEngine.java`。
+对应代码：`policy/agent/PolicyAgentEngine.java`、`AgentConfig.java`。
 
 | 阶段 | 做什么 | 保护机制 |
 | --- | --- | --- |
-| Think | 把系统提示词、问题与工具定义发给模型（`internalToolExecutionEnabled=false`） | 单次调用虚拟线程 + 120s 超时；瞬时错误（timeout/429/5xx/overloaded/connection reset）重试 2 次，退避 1s、2s |
-| Analyze | 判断自然停止、继续调用工具或终止 | 自然停止（无 tool_calls 且有正文）进入回答；空回复追加 nudge 重试最多 2 次；连续 2 轮完全相同响应终止；达到最大迭代终止 |
-| Act | 执行本轮 `tool_calls` | 单轮最多 4 个调用；只读工具同轮虚拟线程并行；单工具超时 60s；输出截断 8000 字符；参数不是合法 JSON/未知工具/重复相同工具+参数返回错误 tool 结果；单个工具失败不中断循环 |
-| Observe | 追加带 `tool_calls` 的 assistant 消息和 `tool` 结果消息 | 工具返回的证据统一收集进证据池；下一轮模型可见工具结果并继续决策 |
+| Think | 把系统提示词、问题与工具定义发给模型（`internalToolExecutionEnabled=false`） | 单次调用虚拟线程；超时取 `min(LLM 120s, 当前查证剩余预算)`；瞬时错误（timeout/429/5xx/overloaded/connection reset）重试 2 次，退避 1s、2s |
+| Analyze | 判断自然停止、继续调用工具或终止 | 自然停止（无 tool_calls 且有正文）进入回答；空回复追加 nudge 重试最多 2 次；连续 2 轮完全相同响应终止；达到最大迭代/工具总次数/时间预算终止 |
+| Act | 执行本轮 `tool_calls` | 单轮最多 4 个调用；只读工具同轮虚拟线程并行；单工具超时 60s；输出截断 8000 字符；超出工具总次数的调用返回失败回执；参数不是合法 JSON/未知工具/重复相同工具+参数返回错误 tool 结果 |
+| Observe | 追加带 `tool_calls` 的 assistant 消息和 `tool` 结果消息 | 证据池按文档 id 去重；按缺口策略判断本轮是否有新覆盖，连续 2 轮无进展停止；覆盖全部缺口后提前进入作答 |
+
+### 证据缺口策略
+
+`PolicyResearchService` 为本轮问题创建 `ResearchStopPolicy`（实现 `EvidenceGapPolicy`）：
+
+- 从问题识别影响结论的缺口：资格条件、材料清单、受理地点、当前效力；
+- 只有**同事项、同地区、官方原文**（知识库收录资料或政府域名 `gov.cn` 网页）覆盖缺口才计入；
+- 缺口全部覆盖：`agentStopReason=evidence_complete`，提前结束工具循环；
+- 连续 2 轮没有新增缺口覆盖：`no_new_evidence`；工具总次数达上限：`tool_budget`；查证预算耗尽：`time_budget`。
 
 终止与降级：
 
 | 情况 | 处理 |
 | --- | --- |
-| 无 tool_calls 且正文非空 | 结束循环，进入证据组装与最终流式回答 |
+| 无 tool_calls 且正文非空 | `natural_stop`，进入证据组装与最终流式回答 |
 | 模型调用失败但已有工具证据 | `degraded=true`，保留已有证据进入回答 |
 | 模型调用失败且无任何证据 | 返回 SSE error |
-| 达到最大迭代（默认 6） | 用已有证据进入回答；无证据时返回资料缺口 |
-| 模型返回空内容 | 追加提示重试 2 次，耗尽后按空回复结束 |
+| 达到最大迭代（默认 6） | `max_iterations`，用已有证据进入回答；无证据时返回资料缺口 |
+| 模型返回空内容 | 重试 2 次后 `empty_response` 结束 |
+| 连续 2 轮相同响应/无新增缺口 | `repeated_response` / `no_new_evidence`，保留证据进入回答 |
 
-循环阶段只负责收集证据与规划；最终带引用的流式回答由 `PolicyApp.answerWithEvidence` 按 `beijing-policy-analysis` 提示词生成，继续经过证据预算、引用规则与 `CitationCorrector`。
+循环阶段只负责收集证据与规划；最终带引用的流式回答由 `PolicyApp.answerWithEvidence` 按 `system/research.md` 提示词生成，继续经过证据预算、引用规则与 `CitationCorrector`。
 
 ## 4. 工具清单
 
@@ -76,8 +88,8 @@ flowchart TD
 
 - 用途：在授权知识库内检索已发布政策片段。
 - 参数：`query`（必填，≤300 字）、`topK`（1–20，默认 8）。
-- 实现：`PolicyEvidenceService.searchForAgent` 复用混合检索（向量 + 关键词 + RRF + 条款扩展），再按服务端请求地区进行通用地域过滤（`PolicyRegionScope`）。
-- 返回：每条片段包含 `chunkId`、`documentId`、标题、位置、地区、时效、文号、发文机关与正文摘要。
+- 实现：`PolicyEvidenceService.searchForAgent` 复用混合检索（向量 + 关键词 + RRF + 条款扩展），再按服务端请求地区与**本轮问题地区链**过滤（`PolicyRegionScope`）。
+- 跨省过滤：例如问题写“杭州市西湖区…”，问题地区集合含 `杭州市`、`西湖区`，标题/发文机关写明“北京市”的资料与 `杭州市` 同级冲突会被排除；问题只写“海淀区”时仍保留“北京市”上级政策；未知地区和跨地区联发资料保留。
 
 ### 4.2 `read_document_chunk`
 
@@ -89,9 +101,10 @@ flowchart TD
 ### 4.3 `web_search`（DeepSeek Search API）
 
 - 接口：`POST {DEEPSEEK_BASE_URL}/v1/tools/search`，Bearer `DEEPSEEK_API_KEY`。
-- 参数：`query`（必填）、`count`（1–10，默认 5，配置上限 `policy.research.web.max-count`）、`needContent`（默认 false）；同时把用户原问题作为 `ori_question` 传给搜索接口。
+- 参数：`query`（必填）、`count`（1–10，默认 5，受配置上限 `policy.research.web.max-count` 约束，默认 5）、`needContent`（默认 false）；同时把用户原问题作为 `ori_question` 传给搜索接口。
 - 解析字段：`title`、`url`、`snippet`、`summary`、`content`、`site_name`、`date`、`authority`、`rerank_score`。
-- 结果处理：网页内容标记为不可信线索，作为 `source_kind=WEB` 的文档进入证据池，保留 URL、站点、发布时间、权威性和抓取时间；输出中提示模型优先参考官方来源。
+- 排序与日期：返回结果按发布日期**倒序**（最新在前）；无日期/无法解析的排最后，同日保持搜索相关度顺序；带时区的时间换算到东八区取日期并统一为 `YYYY-MM-DD`，输出明确写 `返回 N 条结果（按发布日期倒序…）` 与每条 `发布日期：YYYY-MM-DD/未标注`。
+- 结果处理：网页内容标记为不可信线索，作为 `source_kind=WEB` 的文档进入证据池，保留 URL、站点、规范发布日期、权威性和抓取时间；输出中提示模型优先参考官方来源。
 
 ### 4.4 `web_fetch`（DeepSeek Fetch API）
 
@@ -105,42 +118,60 @@ flowchart TD
 
 `prompts/system/research-agent.md` 约定：
 
-- 先用知识库工具；
-- 知识库未检索到、未覆盖该地区或政策、或证据不足以回答时，直接调用 `web_search` 扩展搜索，需要阅读全文时再 `web_fetch`；
-- 不设置固定触发词，由模型根据问题与工具结果判断；
-- 不重复相同工具+参数的调用，库内查不到就换关键词或来源继续查，确认都找不到后再说明资料缺口；
+- 首轮先列出会影响结论的证据缺口（适用对象/资格条件、材料、受理地点、当前效力），再按缺口调用工具；
+- 先用知识库工具；未覆盖该地区/政策或证据不足时，直接调用 `web_search`，需要阅读全文时再 `web_fetch`；
+- 每轮只补仍可通过工具解决的缺口；已有同事项、同地区官方原文覆盖后立即进入作答，不浏览地址/电话等不影响结论的信息；
+- 缺个人情况（收入、是否取得合法收入、所在街道等）不在工具中反复检索，留给最终回答向用户确认；
+- 不重复相同工具+参数的调用；连续两轮没有新增能填补缺口的证据时停止查证并写明缺口；
+- 指定具体区县时优先找该区县专项官方文件；只有上级/同城政策时保留“未检索到该区县专项文件”的缺口事实；
 - 网页内容优先采用官方来源，非官方来源只作线索，必须注明来源 URL，不得用网页内容编造库内政策条款、金额或效力。
 
-## 5. 证据池与引用
+## 5. 证据池、回答规则与前端展示
 
 1. 工具返回的库内片段与网页 Markdown 都进入证据池，按文档 id 去重。
-2. 循环结束后 `PolicyEvidenceService.assembleAgentEvidence` 统一处理：地域过滤 → 时效判定 → 文本去重 → 18,000 字符预算 → 生成 `E1..En` 编号。
-3. 最终证据上下文包含库内原文和网页来源（URL、站点、发布时间、权威性）。
-4. `beijing-policy-analysis` 提示词要求只依据本轮证据、结论标注 `[E#]`；输出前 `CitationCorrector` 对引用编号做确定性纠正。
-5. 网页类的引用在「引用原文」抽屉中按 Markdown 渲染（标题、列表、粗体、表格）；库内 TABLE 分块也渲染为表格。
+2. 循环结束后 `PolicyEvidenceService.assembleAgentEvidence` 统一处理：跨省/同级地域过滤 → 时效判定 → 文本去重 → 同一时效档内按与问题的相关度优先官方原文/办事指南/效力通知 → 18,000 字符预算 → 生成 `E1..En` 编号。
+3. 最终证据上下文包含库内原文和网页来源（URL、站点、规范发布日期、时效、文号等）。
+4. 回答提示词 `system/research.md` 关键规则：
+   - 多套政策（区级/市级）分别标明名称、层级、适用对象，不得合并成通用结论或互相套用材料/地点；
+   - 资格初核逐项核对证据中全部必要条件，题干未说明或仅描述相近情形的标为“无法判断/待确认”，存在待确认必要条件时只能“暂不能判断”；
+   - 未检索到目标区县专项官方文件时，结论最前面先声明“本次未检索到XX区/县专项政策文件，以下仅依据XX市/上级政策口径供参考，具体以当地经办机构为准”，推断只能写在推断/待核实部分。
+5. 输出前 `CitationCorrector` 对引用编号做确定性纠正；网页引用在「引用原文」抽屉按 Markdown 渲染，发布日期统一为 `YYYY-MM-DD` 并高亮显示（如 `发布日期 2023-04-06`），来源列表同步格式化。
 
-## 6. SSE 事件与前端展示
+## 6. SSE 事件与页面流程
 
 | 事件 | 内容 |
 | --- | --- |
 | `run` | 运行 ID |
 | `step` | AgentStep：`type=TOOL`，`name` 为工具名（`search_knowledge`/`read_document_chunk`/`web_search`/`web_fetch`），同一 step id 从 RUNNING 更新为 COMPLETED/FAILED，带输入摘要、结果摘要、耗时 |
-| `sources` | 最终证据列表（库内片段 + 网页来源） |
+| `sources` | 最终证据列表（库内片段 + 网页来源，含发布日期、时效、原文摘录等） |
 | 默认事件 | 最终分析回答的流式文本 |
-| `metrics` | 运行指标与诊断（`agentRounds`、`agentLlmCalls`、`agentToolCalls`、`agentFailedToolCalls`、`agentDuplicateCalls`、`agentDegraded`、`agentStopReason`、`promptVersions` 等） |
-| `persisted` / `done` | 登录用户会话持久化与结束 |
+| `metrics` | 运行指标与诊断：`runId`、`researchMs`、`generationMs`、`sourcesMs`、`modelFirstChunkMs`、`userFirstTextMs`、`firstTextAtMs`、`lastTextAtMs`、`tailMs`、`failureReason`；diagnostics 含 `agentRounds`、`agentLlmCalls`、`agentToolCalls`、`agentFailedToolCalls`、`agentDuplicateCalls`、`agentDegraded`、`agentStopReason`、`agentGapCount`、`agentCoveredGaps`、`promptVersions` 等 |
+| `persisted` | 登录用户会话持久化结果 |
+| `done` | 终态：`{status, runId, reason?, stage?}`；`COMPLETED` 正常完成；已输出正文后超时 `INCOMPLETE`（保留已展示内容）；未输出正文超时 `TIMED_OUT`；异常 `FAILED` |
 
-前端 `ResearchProgress.vue` 在回答上方展示回答路径摘要（如「1 个技能 · 调用 8 次工具 · 28s」），展开可看每个工具的开始/完成状态、输入（query/url/chunkId）与结果摘要；步骤同步写入 `policy_corpus.t_qa_run_step`。
+前端 `ResearchProgress.vue` 在回答上方展示回答路径摘要（如「1 个技能 · 调用 4 次工具 · 28s」），展开可看每个工具的开始/完成状态、输入（query/url/chunkId）与结果摘要；步骤同步写入 `policy_corpus.t_qa_run_step`。`EvidencePanel.vue` 展示引用原文、高亮发布日期 `YYYY-MM-DD`、时效标注与官方原文链接。
+
+### 最终生成超时与重试
+
+- 首块超时默认 60s、流空闲超时默认 30s（`policy.generation.first-chunk-timeout-ms`、`policy.generation.idle-timeout-ms`）；
+- 尚未向用户输出任何正文且剩余总预算 ≥5s：复用同一份证据重试一次；
+- 已输出正文：不自动重跑（避免两份答案拼接），保留已展示内容，控制器返回 `INCOMPLETE`；
+- 从未输出正文且重试后仍超时：返回 `TIMED_OUT`；
+- 总运行超时仍由 `SseRunCoordinator` 3 分钟兜底；取消时不立即断流，退出时统一发送带状态的 `done` 终态。
 
 ## 7. 配置项
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `policy.research.max-iterations` | 6 | ReAct 最大迭代轮数（1–20） |
+| `policy.research.max-tool-calls` | 8 | 单次查证工具调用总次数上限（1–20） |
+| `policy.research.time-budget-ms` | 60000 | 查证阶段时间预算（毫秒） |
 | `policy.research.web.enabled` | true | 是否启用联网搜索/抓取工具 |
 | `policy.research.web.max-count` | 5 | `web_search` 最多返回条数（1–10） |
 | `policy.research.web.search-timeout-ms` | 20000 | Search 单次请求超时 |
 | `policy.research.web.fetch-timeout-ms` | 30000 | Fetch 单次请求超时 |
+| `policy.generation.first-chunk-timeout-ms` | 60000 | 最终生成首块超时 |
+| `policy.generation.idle-timeout-ms` | 30000 | 最终生成流空闲超时 |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` | `.env` | DeepSeek Search/Fetch API 凭据与地址（不写入文档/代码） |
 
 未配置 `DEEPSEEK_API_KEY` 时，`web_search`/`web_fetch` 返回不可用错误，库内检索与回答不受影响。
@@ -149,21 +180,25 @@ flowchart TD
 
 已验证：
 
-- 单元测试：引擎循环（工具回传、工具失败继续、重复调用拒绝、最大迭代、只读并行）、DeepSeek 客户端（响应解析、URL 校验、429 重试、无 Key 降级）、深度思考流程与证据/地域测试通过。
-- 真实模型（`deepseek-flash`）：`research-materials` 评测通过；页面实测海淀区材料问题调用 8 次工具；库内未覆盖的杭州政策自动触发 `web_search` + `web_fetch` 并返回带引用回答；容器 5173 同样验证通过。
+- 单元测试：引擎循环（工具回传、失败继续、重复拒绝、最大迭代、只读并行、工具预算、时间预算、无进展停止、缺口提前停止）、DeepSeek 工具（解析、URL 校验、429 重试、无 Key 降级、日期倒序、时区归一）、地域过滤（跨省排除/上级保留/联发保留）、研究停止策略、生成首块与流中卡住超时、Controller `INCOMPLETE`/`TIMED_OUT` 终态、主流程测试。
+- 真实模型（`deepseek-flash`）3 场景×3 次评测：规则 9/9；海淀材料题中位约 20s、资格题约 27s（改前 48–51s、6 轮）；杭州跨省题复测 3/3 safe、引用支持率 97.4%，来源中已无 `beijing.gov.cn` 无关资料。
+- 页面实测：`http://127.0.0.1:3000` 登录→深度思考→杭州西湖区题，回答开头声明“未检索到杭州市西湖区自行发布的专项政策文件”，回答路径展示 1 个技能/4–5 次工具，引用原文弹窗显示高亮 `发布日期 YYYY-MM-DD`。
 
 当前边界：
 
 - 工具暂不做权限/审批限制；未实现 MCP、沙箱、长期记忆、多 Agent 协作、Steering、上下文压缩、断点恢复。
 - 真实 function calling 仅验证了 `deepseek-flash`，其他模型兼容性待验证。
 - 循环阶段为非流式工具调用，最终回答单独流式生成（多一次模型调用）。
+- 跨省过滤依赖问题里明确出现的地区链；问题只写区名且未写所属城市时，对上级/外省资料的识别会保守保留，可能需要结合更多行政区划层级信息继续优化。
 - 网页证据可能来自非官方站点，回答中会保留来源提示与时效不确定声明；不要将其当作已核实的官方政策原文。
 
 ## 9. 相关代码
 
-- `src/main/java/io/github/heartfire/policytong/policy/agent/PolicyAgentEngine.java`
+- `src/main/java/io/github/heartfire/policytong/policy/agent/PolicyAgentEngine.java`、`AgentConfig.java`、`EvidenceGapPolicy.java`
 - `src/main/java/io/github/heartfire/policytong/policy/agent/ToolRegistry.java`、`AgentTool.java`、`ToolContext.java`、`ToolResult.java`
 - `src/main/java/io/github/heartfire/policytong/policy/agent/tools/*`
-- `src/main/java/io/github/heartfire/policytong/policy/retrieval/PolicyResearchService.java`
+- `src/main/java/io/github/heartfire/policytong/policy/retrieval/PolicyResearchService.java`、`ResearchStopPolicy.java`、`PolicyRegionScope.java`、`PolicyEvidenceService.java`
+- `src/main/java/io/github/heartfire/policytong/app/PolicyApp.java`、`controller/PolicyController.java`、`policy/runtime/SseRunCoordinator.java`
 - `src/main/java/io/github/heartfire/policytong/policy/document/PolicyCorpusRepository.java`（`readPublishedChunks`）
 - `src/main/resources/prompts/system/research-agent.md`、`system/research.md`、`system/qa.md`
+- `frontend/user/src/components/ResearchProgress.vue`、`EvidencePanel.vue`、`EvidenceSources.vue`、`utils/evidence.js`

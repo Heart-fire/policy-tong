@@ -416,7 +416,8 @@ class PolicyMainFlowTest {
                 toolSteps.stream().filter(step -> "search_knowledge".equals(step.get("name")) && "COMPLETED".equals(step.get("status")))
                         .map(step -> step.get("name")).toList());
         assertFalse(String.valueOf(model.planningPrompts.getFirst().getInstructions()).contains("现决定废止"));
-        assertTrue(String.valueOf(model.planningPrompts.getLast().getInstructions()).contains("现决定废止"));
+        // 第 2 轮已拿到覆盖“当前效力”缺口的官方废止通知，缺口规则提前进入作答，不再额外调用规划模型。
+        assertEquals(2, model.planningPrompts.size());
 
         var sourcesEvent = events.stream().filter(event -> "sources".equals(event.event())).findFirst().orElseThrow();
         var sources = (List<?>) sourcesEvent.data();
@@ -450,7 +451,8 @@ class PolicyMainFlowTest {
         var events = app.streamAnalysis("办理依据", "research-empty", model, memory).collectList().block();
         assertEquals(0, model.streamed.get());
         assertTrue(events.getLast().data().toString().contains("未找到足够依据"));
-        verify(store, times(6)).similaritySearch(any(SearchRequest.class));
+        // 连续两轮没有任何新增证据后停止查证，不再跑满 6 轮。
+        verify(store, times(2)).similaritySearch(any(SearchRequest.class));
     }
 
     @Test void researchDoesNotExecuteTheSameQueryTwice() {
@@ -471,6 +473,63 @@ class PolicyMainFlowTest {
         assertTrue(String.valueOf(failedStep.get("outputSummary")).contains("已调用过"));
         assertEquals(1, model.streamed.get());
         verify(store).similaritySearch(any(SearchRequest.class));
+    }
+
+    @Test void generationRetriesOnceWhenFirstChunkTimesOutBeforeAnyText() {
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(rewriter.doQueryRewrite(any())).thenReturn("查询");
+        when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(new Document("办理材料包括身份证。",
+                Map.of("title", "测试政策"))));
+        var subscriptions = new AtomicInteger();
+        ChatModel hanging = new ChatModel() {
+            @Override public ChatResponse call(Prompt request) { return new ChatResponse(List.of()); }
+            @Override public Flux<ChatResponse> stream(Prompt request) { subscriptions.incrementAndGet(); return Flux.never(); }
+        };
+        var memory = MessageWindowChatMemory.builder().build();
+        var quick = mock(QuickAnswerQueryRewriter.class);
+        when(quick.rewrite(anyString(), anyList())).thenAnswer(invocation ->
+                new QuickAnswerQueryRewriter.Result(invocation.getArgument(0), false, 0, "ok", REWRITE_MODEL));
+        var service = new PolicyEvidenceService(store, rewriter, 5, 0.6);
+        var app = new PolicyApp(hanging, memory, service, quick, PolicyResearchService.local(service), 80, 60);
+
+        var error = assertThrows(PolicyApp.GenerationTimeoutException.class,
+                () -> app.streamAnswer("需要什么材料？", "timeout-first", hanging).collectList().block());
+        assertEquals("FIRST_CHUNK_TIMEOUT", error.reason());
+        assertEquals(2, subscriptions.get(), "尚未输出正文时应复用证据重试一次");
+    }
+
+    @Test void generationKeepsEmittedTextAndDoesNotRetryAfterIdleTimeout() {
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(rewriter.doQueryRewrite(any())).thenReturn("查询");
+        when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(new Document("办理材料包括身份证。",
+                Map.of("title", "测试政策"))));
+        var subscriptions = new AtomicInteger();
+        ChatModel stallsAfterFirstSentence = new ChatModel() {
+            @Override public ChatResponse call(Prompt request) { return new ChatResponse(List.of()); }
+            @Override public Flux<ChatResponse> stream(Prompt request) {
+                subscriptions.incrementAndGet();
+                return Flux.concat(Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("已经输出的第一句。"))))),
+                        Flux.never());
+            }
+        };
+        var memory = MessageWindowChatMemory.builder().build();
+        var quick = mock(QuickAnswerQueryRewriter.class);
+        when(quick.rewrite(anyString(), anyList())).thenAnswer(invocation ->
+                new QuickAnswerQueryRewriter.Result(invocation.getArgument(0), false, 0, "ok", REWRITE_MODEL));
+        var service = new PolicyEvidenceService(store, rewriter, 5, 0.6);
+        var app = new PolicyApp(stallsAfterFirstSentence, memory, service, quick,
+                PolicyResearchService.local(service), 300, 60);
+        var emitted = new StringBuilder();
+        var error = assertThrows(PolicyApp.GenerationTimeoutException.class,
+                () -> app.streamAnswer("需要什么材料？", "timeout-idle", stallsAfterFirstSentence)
+                        .doOnNext(event -> {
+                            if (event.event() == null && event.data() != null) emitted.append(event.data());
+                        }).collectList().block());
+        assertEquals("IDLE_TIMEOUT", error.reason());
+        assertEquals("已经输出的第一句。", emitted.toString());
+        assertEquals(1, subscriptions.get(), "已经输出正文后不得自动重跑拼接");
     }
 
     @Test void writingModeDraftsWithWritingSkillWithoutRequiringEvidence() {
@@ -584,5 +643,9 @@ class PolicyMainFlowTest {
                 .map(message -> message.getText()).reduce("", String::concat);
         assertTrue(researchSystem.contains("资格与材料类问题按“初核”结构输出"));
         assertTrue(researchSystem.contains("材料清单"));
+        assertTrue(researchSystem.contains("一律标为“无法判断/待确认”"));
+        assertTrue(researchSystem.contains("不得把不同层级或不同适用对象的条款合并成一条通用结论"));
+        assertTrue(researchSystem.contains("目标区县专项文件缺口"));
+        assertTrue(researchSystem.contains("本次未检索到XX区/县专项政策文件"));
     }
 }

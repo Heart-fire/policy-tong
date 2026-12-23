@@ -103,7 +103,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { getDocumentPreview } from '../api'
-import { effectivenessText, effectivenessTone } from '../utils/evidence.js'
+import { effectivenessText, effectivenessTone, formatDate } from '../utils/evidence.js'
 import { renderMarkdown, renderTableBlock } from '../utils/markdown.js'
 
 const props = defineProps({
@@ -135,11 +135,11 @@ const metaParts = computed(() => {
   const source = activeSource.value
   if (!source) return []
   const parts = []
+  const date = source.publishDate || source.publishedAt
+  if (date) parts.push({ key: 'date', className: 'meta-date', text: `发布日期 ${formatDate(date)}` })
   if (source.documentNo) parts.push({ key: 'no', className: 'meta-chip', text: source.documentNo })
   if (source.issuingOrgans) parts.push({ key: 'organs', className: '', text: source.issuingOrgans })
   if (source.region) parts.push({ key: 'region', className: '', text: source.region })
-  const date = source.publishDate || source.publishedAt
-  if (date) parts.push({ key: 'date', className: '', text: `发布 ${date}` })
   const effect = effectivenessText(source)
   if (effect) parts.push({ key: 'effect', className: `meta-effect tone-${effectivenessTone(source)}`, text: effect })
   return parts
@@ -369,6 +369,17 @@ h2 {
   background: #f1f5f9;
   color: #475569;
   font-weight: 500;
+}
+.meta-date {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
 .meta-effect {
   padding: 1px 9px;

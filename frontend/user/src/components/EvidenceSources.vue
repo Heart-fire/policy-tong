@@ -30,8 +30,8 @@
         <span class="meta-dot" aria-hidden="true">·</span>
         <span>{{ source.label }}</span>
       </p>
-      <p v-if="source.publishedAt" class="source-meta">
-        网页标注发布日期：{{ source.publishedAt }}
+      <p v-if="source.publishedAt" class="source-meta source-date">
+        发布日期：{{ formatDate(source.publishedAt) }}
       </p>
       <p
         v-if="effectivenessText(source)"
@@ -49,7 +49,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { evidenceSources, effectivenessText, effectivenessTone } from '../utils/evidence.js'
+import { evidenceSources, effectivenessText, effectivenessTone, formatDate } from '../utils/evidence.js'
 import { renderMarkdown } from '../utils/markdown.js'
 const props = defineProps({
   sources: { type: Array, default: () => [] },
@@ -65,6 +65,10 @@ const items = computed(() => evidenceSources(props.sources))
   font-size: 13px;
   color: #475569;
   min-width: 0;
+}
+.source-date {
+  color: #1d4ed8;
+  font-weight: 600;
 }
 .sources-heading {
   color: #334155;
