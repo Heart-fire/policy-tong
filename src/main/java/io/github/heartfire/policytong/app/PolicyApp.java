@@ -45,11 +45,18 @@ public class PolicyApp {
 
     public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
                      ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter) {
+        this(defaultModel, chatMemory, evidenceService, quickAnswerRewriter, PolicyResearchService.local(evidenceService));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
+                     ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter,
+                     PolicyResearchService researchService) {
         this.defaultModel = defaultModel;
         this.chatMemory = chatMemory;
         this.evidenceService = evidenceService;
         this.quickAnswerRewriter = quickAnswerRewriter;
-        this.researchService = new PolicyResearchService(evidenceService, PromptRegistry.text("system/research-plan"));
+        this.researchService = researchService;
     }
 
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model) {
@@ -316,7 +323,10 @@ public class PolicyApp {
             ids.add(QuickAnswerQueryRewriter.PROMPT_ID);
         } else {
             ids.add("dynamic/evidence");
-            if (RESEARCH_PROMPT.equals(promptId)) ids.add("system/research-plan");
+            if (RESEARCH_PROMPT.equals(promptId)) {
+                ids.add(PolicyResearchService.AGENT_PROMPT);
+                ids.add("system/research-plan");
+            }
             if (QA_PROMPT.equals(promptId)) ids.add(QuickAnswerQueryRewriter.PROMPT_ID);
             ids.add("rules/citation");
             ids.add("rules/effectiveness");

@@ -1005,6 +1005,94 @@ public final class PolicyCorpusRepository {
         }
     }
 
+    /** 深度思考读取工具：按分块/文档/位置读取已发布且当前授权库范围内的片段，可选相邻条款。 */
+    public List<Document> readPublishedChunks(Profile profile, KbScope scope, UUID chunkId, UUID documentId,
+                                              String location, boolean includeNeighbors, int limit) throws SQLException {
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
+        if (chunkId == null && documentId == null) throw new IllegalArgumentException("需要提供 chunkId 或 documentId");
+        int max = Math.max(1, Math.min(limit, 10));
+        String base = """
+                SELECT c.id,c.version_id,c.text,c.location,c.ordinal,
+                       CASE WHEN att.id IS NULL THEN v.title
+                            ELSE att.parent_title || ' 附件：' || COALESCE(NULLIF(att.anchor_text, ''),
+                                 regexp_replace(split_part(att.attachment_url, '?', 1), '^.*/', ''))
+                       END AS title,
+                       i.document_id,s.id AS capture_id,
+                       COALESCE(att.attachment_url, s.manifest_entry->>'final_url', s.url) AS url,
+                       COALESCE(att.attachment_raw_path, s.manifest_entry->>'raw_path', s.manifest_entry->'raw_page'->>'raw_path') AS raw_path,
+                       COALESCE(att.attachment_raw_sha256, s.manifest_entry->>'raw_sha256', s.manifest_entry->'raw_page'->>'raw_sha256') AS raw_sha256,
+                       COALESCE(s.manifest_entry->>'published_at_raw', s.manifest_entry->>'publish_time') AS published_at,
+                       CASE WHEN att.id IS NULL THEN m.document_no ELSE v.document_no END AS document_no,
+                       m.issuing_organs::text AS issuing_organs,
+                       m.region, m.category,
+                       m.written_date::text AS written_date, m.publish_date::text AS publish_date,
+                       m.implementation_date::text AS implementation_date, m.abolition_date::text AS abolition_date,
+                       m.validity_status, m.validity_raw, 0.0 AS score
+                FROM policy_corpus.t_document_index i
+                JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id
+                JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
+                JOIN policy_corpus.t_policy_chunk c ON c.version_id=i.version_id AND c.is_enabled=TRUE
+                JOIN policy_corpus.t_source_capture s ON s.id=v.origin_capture_id
+                LEFT JOIN LATERAL (
+                    SELECT a.id, a.attachment_url, a.anchor_text, a.raw_path AS attachment_raw_path,
+                           a.raw_sha256 AS attachment_raw_sha256, pv.title AS parent_title, pi.metadata_id AS parent_metadata_id
+                    FROM policy_corpus.t_policy_attachment a
+                    JOIN policy_corpus.t_document_index pi ON pi.document_id=a.parent_document_id
+                      AND pi.profile_id=i.profile_id AND pi.version_id=a.parent_version_id
+                    JOIN policy_corpus.t_policy_version pv ON pv.id=a.parent_version_id
+                    WHERE a.document_id=i.document_id AND a.version_id=i.version_id AND a.status='INDEXED'
+                    ORDER BY a.observed_at DESC, a.id LIMIT 1
+                ) att ON TRUE
+                LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
+                JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
+                WHERE doc.kb_id = ANY(?::uuid[]) AND i.profile_id=?
+                  AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
+                       OR att.id IS NOT NULL)
+                """;
+        try (var connection = connections.open()) {
+            verifyProfile(connection, profile);
+            String sql;
+            if (chunkId != null && includeNeighbors) {
+                sql = base + " AND c.version_id = (SELECT version_id FROM policy_corpus.t_policy_chunk WHERE id=?)"
+                        + " AND c.ordinal BETWEEN (SELECT ordinal FROM policy_corpus.t_policy_chunk WHERE id=?) - 1"
+                        + " AND (SELECT ordinal FROM policy_corpus.t_policy_chunk WHERE id=?) + 1"
+                        + " ORDER BY c.ordinal LIMIT ?";
+            } else if (chunkId != null) {
+                sql = base + " AND c.id = ? LIMIT ?";
+            } else if (location != null && !location.isBlank()) {
+                sql = base + " AND i.document_id = ? AND c.location ILIKE ? ORDER BY c.ordinal LIMIT ?";
+            } else {
+                sql = base + " AND i.document_id = ? ORDER BY c.ordinal LIMIT ?";
+            }
+            try (var statement = connection.prepareStatement(sql)) {
+                int index = 1;
+                statement.setArray(index++, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
+                statement.setString(index++, profile.id());
+                if (chunkId != null && includeNeighbors) {
+                    statement.setObject(index++, chunkId);
+                    statement.setObject(index++, chunkId);
+                    statement.setObject(index++, chunkId);
+                    statement.setInt(index, max);
+                } else if (chunkId != null) {
+                    statement.setObject(index++, chunkId);
+                    statement.setInt(index, max);
+                } else if (location != null && !location.isBlank()) {
+                    statement.setObject(index++, documentId);
+                    statement.setString(index++, "%" + escapeLike(location.strip()) + "%");
+                    statement.setInt(index, max);
+                } else {
+                    statement.setObject(index++, documentId);
+                    statement.setInt(index, max);
+                }
+                List<Document> documents = new ArrayList<>();
+                try (var result = statement.executeQuery()) {
+                    while (result.next()) documents.add(evidenceDocument(result, profile));
+                }
+                return documents;
+            }
+        }
+    }
+
     private static String escapeLike(String value) {
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }

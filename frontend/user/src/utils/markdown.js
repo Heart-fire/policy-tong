@@ -62,6 +62,52 @@ marked.use({
   ]
 })
 
+// 通用 Markdown 渲染：安全清洗后输出 HTML，支持 GFM 表格、标题、列表与链接。
+export function renderMarkdown(text) {
+  const template = document.createElement('template')
+  template.innerHTML = DOMPurify.sanitize(
+    marked.parse(text || '', { breaks: true, gfm: true }),
+    {
+      FORBID_TAGS: ['style', 'form', 'input', 'button'],
+      FORBID_ATTR: ['style', 'id', 'name']
+    }
+  )
+  for (const link of template.content.querySelectorAll('a')) {
+    let href = ''
+    try {
+      href = webUrl(
+        new URL(link.getAttribute('href'), window.location.origin).href
+      )
+    } catch {
+      /* 无效链接仅保留文字。 */
+    }
+    if (!href) link.replaceWith(document.createTextNode(link.textContent))
+    else {
+      link.href = href
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+    }
+  }
+  for (const table of template.content.querySelectorAll('table')) {
+    const wrapper = document.createElement('div')
+    wrapper.className = 'table-scroll'
+    table.replaceWith(wrapper)
+    wrapper.append(table)
+  }
+  return template.innerHTML
+}
+
+// 知识库 TABLE 分块保存为多行 | a | b |，缺少 Markdown 分隔行；渲染前自动补齐。
+export function renderTableBlock(text) {
+  const lines = String(text || '').trim().split('\n').filter((line) => line.trim())
+  if (!lines.length) return ''
+  const hasSeparator = lines.length > 1 && /^\s*\|?\s*:?-{2,}/.test(lines[1])
+  if (hasSeparator) return renderMarkdown(lines.join('\n'))
+  const columns = Math.max(1, (lines[0].match(/\|/g) || []).length - 1)
+  const separator = '| ' + Array.from({ length: columns }, () => '---').join(' | ') + ' |'
+  return renderMarkdown([lines[0], separator, ...lines.slice(1)].join('\n'))
+}
+
 export function renderAnswer(text, sources = [], prefix = 'answer') {
   const template = document.createElement('template')
   template.innerHTML = DOMPurify.sanitize(

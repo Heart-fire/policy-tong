@@ -69,7 +69,17 @@ class PolicyMainFlowTest {
         @Override public ChatResponse call(Prompt request) {
             planningPrompts.add(request);
             calls.incrementAndGet();
-            return response(plans.isEmpty() ? "{\"action\":\"answer\"}" : plans.removeFirst());
+            String plan = plans.isEmpty() ? "{}" : plans.removeFirst();
+            // tool:name|json 表示模型发起一次 function calling；其余内容作为普通回复返回。
+            if (plan.startsWith("tool:")) {
+                String rest = plan.substring(5);
+                int sep = rest.indexOf('|');
+                String name = sep < 0 ? rest : rest.substring(0, sep);
+                String args = sep < 0 ? "{}" : rest.substring(sep + 1);
+                var call = new AssistantMessage.ToolCall("call-" + calls.get(), "function", name, args);
+                return new ChatResponse(List.of(new Generation(AssistantMessage.builder().content("").toolCalls(List.of(call)).build())));
+            }
+            return response(plan);
         }
         @Override public Flux<ChatResponse> stream(Prompt request) {
             calls.incrementAndGet();
@@ -149,7 +159,8 @@ class PolicyMainFlowTest {
                 .thenReturn(List.of(new Document("市级办事流程", Map.of("region", "北京市"))))
                 .thenReturn(List.of(new Document("海淀区每月补贴金额", Map.of("region", "海淀区"))));
         var model = new RecordingModel("市级流程可供查阅 [E1]",
-                "{\"action\":\"search\",\"query\":\"海淀区每月补贴金额\"}");
+                "tool:search_knowledge|{\"query\":\"通州区补贴有多少\"}",
+                "tool:search_knowledge|{\"query\":\"海淀区每月补贴金额\"}");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
 
@@ -357,12 +368,13 @@ class PolicyMainFlowTest {
         when(rewriter.doQueryRewrite("分析北京补贴条件")).thenReturn("q");
         when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(new Document("海淀区补贴办法第五条：申请材料包括身份证和户口本。",
                 Map.of("title", "海淀补贴办法", "source_url", "https://zyk.bjhd.gov.cn/a"))));
-        var model = new RecordingModel("结论：需准备身份证和户口本 [E1]");
+        var model = new RecordingModel("结论：需准备身份证和户口本 [E1]",
+                "tool:search_knowledge|{\"query\":\"分析北京补贴条件\"}");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
         var events = app.streamAnalysis("分析北京补贴条件", "analysis-chat", model, memory).collectList().block();
         assertNotNull(events);
-        assertEquals("research_step", events.getFirst().event());
+        assertEquals("step", events.getFirst().event());
         assertEquals("sources", events.get(events.size() - 2).event());
         assertEquals("结论：需准备身份证和户口本 [E1]", events.getLast().data());
         var system = model.prompt.get().getInstructions().stream().map(m -> m.getText()).reduce("", String::concat);
@@ -390,33 +402,34 @@ class PolicyMainFlowTest {
             return List.of();
         });
         QueryRewriter rewriter = mock(QueryRewriter.class);
-        when(rewriter.doQueryRewrite(question)).thenReturn("旧办法");
         var model = new RecordingModel("旧办法已废止[E1]。",
-                "{\"action\":\"search\",\"query\":\"" + query + "\"}", "{\"action\":\"answer\"}");
+                "tool:search_knowledge|{\"query\":\"旧办法\"}",
+                "tool:search_knowledge|{\"query\":\"" + query + "\"}");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
 
         var events = app.streamAnalysis(question, "research-notice", model, memory, null,
                 LocalDate.of(2026, 12, 17)).collectList().block();
-        var steps = events.stream().filter(event -> "research_step".equals(event.event()))
-                .map(event -> (PolicyResearchService.Step) event.data()).toList();
-        assertEquals(List.of("SEARCHING", "ROUND_RESULT", "SEARCHING", "ROUND_RESULT", "FINISHED"),
-                steps.stream().map(PolicyResearchService.Step::stage).toList());
-        assertEquals(query, steps.get(2).query());
-        assertEquals(List.of("notice"), steps.get(3).addedChunkIds());
-        assertEquals("REVIEW_COMPLETE", steps.getLast().outcome());
-        assertFalse(model.planningPrompts.getFirst().getUserMessage().getText().contains("现决定废止"));
-        assertTrue(model.planningPrompts.getLast().getUserMessage().getText().contains("现决定废止"));
+        var toolSteps = events.stream().filter(event -> "step".equals(event.event()))
+                .map(event -> (Map<?, ?>) event.data()).toList();
+        assertEquals(List.of("search_knowledge", "search_knowledge"),
+                toolSteps.stream().filter(step -> "search_knowledge".equals(step.get("name")) && "COMPLETED".equals(step.get("status")))
+                        .map(step -> step.get("name")).toList());
+        assertFalse(String.valueOf(model.planningPrompts.getFirst().getInstructions()).contains("现决定废止"));
+        assertTrue(String.valueOf(model.planningPrompts.getLast().getInstructions()).contains("现决定废止"));
 
         var sourcesEvent = events.stream().filter(event -> "sources".equals(event.event())).findFirst().orElseThrow();
         var sources = (List<?>) sourcesEvent.data();
-        assertEquals("notice", ((Map<?, ?>) sources.getFirst()).get("chunkId"));
-        assertEquals("ABOLISHED", ((Map<?, ?>) sources.getLast()).get("effectiveStatus"));
+        var noticeSource = sources.stream().map(item -> (Map<?, ?>) item)
+                .filter(item -> "notice".equals(item.get("chunkId"))).findFirst().orElseThrow();
+        var oldSource = sources.stream().map(item -> (Map<?, ?>) item)
+                .filter(item -> "old".equals(item.get("chunkId"))).findFirst().orElseThrow();
+        assertEquals("ABOLISHED", oldSource.get("effectiveStatus"));
+        assertNotNull(noticeSource);
         assertEquals("旧办法已废止[E1]。", events.getLast().data());
         assertEquals(1, model.streamed.get());
         assertTrue(memory.get("research-notice").stream().anyMatch(message -> question.equals(message.getText())));
-        assertFalse(memory.get("research-notice").stream().anyMatch(message -> message.getText().contains("已经使用的检索词")));
-        verify(rewriter, times(1)).doQueryRewrite(question);
+        verifyNoInteractions(rewriter);
     }
 
     @Test void researchStopsAfterTwoFollowUpsWithoutAskingTheAnswerModelToInventEvidence() {
@@ -425,18 +438,19 @@ class PolicyMainFlowTest {
         QueryRewriter rewriter = mock(QueryRewriter.class);
         when(rewriter.doQueryRewrite("办理依据")).thenReturn("初次检索");
         var model = new RecordingModel("不应生成",
-                "{\"action\":\"search\",\"query\":\"查文件文号\"}", "{\"action\":\"search\",\"query\":\"查发文机关\"}");
+                "tool:search_knowledge|{\"query\":\"查文件文号\"}",
+                "tool:search_knowledge|{\"query\":\"查发文机关\"}",
+                "tool:search_knowledge|{\"query\":\"第三条线索\"}",
+                "tool:search_knowledge|{\"query\":\"第四条线索\"}",
+                "tool:search_knowledge|{\"query\":\"第五条线索\"}",
+                "tool:search_knowledge|{\"query\":\"第六条线索\"}");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
 
         var events = app.streamAnalysis("办理依据", "research-empty", model, memory).collectList().block();
-        var terminal = (PolicyResearchService.Step) events.stream()
-                .filter(event -> "research_step".equals(event.event())).toList().getLast().data();
-        assertEquals(3, terminal.round());
-        assertEquals("LIMIT_REACHED", terminal.outcome());
         assertEquals(0, model.streamed.get());
         assertTrue(events.getLast().data().toString().contains("未找到足够依据"));
-        verify(store, times(3)).similaritySearch(any(SearchRequest.class));
+        verify(store, times(6)).similaritySearch(any(SearchRequest.class));
     }
 
     @Test void researchDoesNotExecuteTheSameQueryTwice() {
@@ -444,14 +458,17 @@ class PolicyMainFlowTest {
         when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(new Document("政策证据")));
         QueryRewriter rewriter = mock(QueryRewriter.class);
         when(rewriter.doQueryRewrite("办理依据")).thenReturn("大兴政策");
-        var model = new RecordingModel("见原文 [E1]", "{\"action\":\"search\",\"query\":\"大兴，政策\"}");
+        var model = new RecordingModel("见原文 [E1]",
+                "tool:search_knowledge|{\"query\":\"大兴，政策\"}",
+                "tool:search_knowledge|{\"query\":\"大兴，政策\"}");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
 
         var events = app.streamAnalysis("办理依据", "research-repeat", model, memory).collectList().block();
-        var terminal = (PolicyResearchService.Step) events.stream()
-                .filter(event -> "research_step".equals(event.event())).toList().getLast().data();
-        assertEquals("REPEATED_QUERY", terminal.outcome());
+        var failedStep = events.stream().filter(event -> "step".equals(event.event()))
+                .map(event -> (Map<?, ?>) event.data())
+                .filter(step -> "FAILED".equals(step.get("status"))).findFirst().orElseThrow();
+        assertTrue(String.valueOf(failedStep.get("outputSummary")).contains("已调用过"));
         assertEquals(1, model.streamed.get());
         verify(store).similaritySearch(any(SearchRequest.class));
     }
@@ -560,8 +577,10 @@ class PolicyMainFlowTest {
         assertTrue(qaSystem.contains("初步符合"));
         assertTrue(qaSystem.contains("逐项核对条件"));
 
-        app.streamAnalysis("我能不能申请？", "eligibility-research", model, memory).blockLast();
-        String researchSystem = model.prompt.get().getInstructions().stream()
+        var researchModel = new RecordingModel("初步符合 [E1]",
+                "tool:search_knowledge|{\"query\":\"我能不能申请\"}");
+        app.streamAnalysis("我能不能申请？", "eligibility-research", researchModel, memory).blockLast();
+        String researchSystem = researchModel.prompt.get().getInstructions().stream()
                 .map(message -> message.getText()).reduce("", String::concat);
         assertTrue(researchSystem.contains("资格与材料类问题按“初核”结构输出"));
         assertTrue(researchSystem.contains("材料清单"));
