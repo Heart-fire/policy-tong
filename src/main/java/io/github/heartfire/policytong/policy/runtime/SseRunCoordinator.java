@@ -124,6 +124,7 @@ public final class SseRunCoordinator {
                 Map<String, Object> done = new java.util.LinkedHashMap<>();
                 done.put("status", doneStatus);
                 done.put("runId", context.lease.runId());
+                done.put("elapsedMs", durationMs);
                 if (!"COMPLETED".equals(doneStatus)) {
                     String reason = context.failureReason.get() != null ? context.failureReason.get() : context.cancelReason.get();
                     if (reason != null) done.put("reason", reason);

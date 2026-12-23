@@ -1,6 +1,15 @@
 ---
+id: gongwen-writing
+version: 2.0.0
 name: gongwen-writing
-description: 根据用户提供的主题、文种和事实素材，按党政机关公文规范起草中文公文。
+title: 公文写作
+description: 根据主题、文种和事实素材，按党政机关公文规范起草中文公文。
+when_to_use: 用户需要起草、改写或按指定文种撰写通知、请示、报告、函、纪要、讲话稿等公文时。
+modes: [writing]
+priority: 100
+trigger:
+  writing_type: "*"
+tools: []
 ---
 
 <!--

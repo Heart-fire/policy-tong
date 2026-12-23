@@ -37,7 +37,7 @@ class PromptRegistryTest {
 
     @Test void allPromptFamiliesAreAvailableFromResources() {
         for (String id : new String[]{
-                "system/qa", "system/research", "system/research-plan", "system/writing", "system/preparation",
+                "system/qa", "system/research", "system/research-plan", "system/preparation",
                 "dynamic/evidence", "dynamic/writing", "dynamic/writing-type", "dynamic/preparation-constraints",
                 "dynamic/research-plan", "rules/citation", "rules/effectiveness", "rules/answer-format",
                 "tools/search-knowledge", "tools/read-document-chunk", "tools/web-fetch",

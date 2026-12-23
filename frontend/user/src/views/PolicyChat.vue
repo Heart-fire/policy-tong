@@ -1754,9 +1754,14 @@ async function selectSession(session) {
         isUser: message.role === 'USER',
         mode: message.mode,
         sources: Array.isArray(message.sources) ? message.sources : [],
+        steps: Array.isArray(message.steps) ? message.steps : [],
         time: message.createdAt
           ? new Date(message.createdAt).getTime()
           : Date.now(),
+        elapsedSeconds:
+          Number.isFinite(message.elapsedMs) && message.elapsedMs > 0
+            ? Math.max(1, Math.round(message.elapsedMs / 1000))
+            : 0,
         finished: true
       }))
       messages.value = msgs
@@ -2221,6 +2226,7 @@ async function continueFromFavorite(fav) {
       isUser: message.role === 'USER',
       mode: message.mode,
       sources: Array.isArray(message.sources) ? message.sources : [],
+      steps: Array.isArray(message.steps) ? message.steps : [],
       time: message.createdAt ? new Date(message.createdAt).getTime() : Date.now(),
       finished: true
     }))
@@ -2996,17 +3002,31 @@ const sendMessage = (repeat = false) => {
   stream.addEventListener('done', (event) => {
     if (!isCurrent()) return
     const message = messages.value[aiMessageIndex]
+    let elapsedMs = 0
     try {
-      const { status } = JSON.parse(event.data)
-      if (!['COMPLETED', 'FINISHED'].includes(status) && !message.error)
-        message.error =
-          status === 'STEP_LIMIT'
-            ? '本次分析达到步骤上限，可以缩小范围后继续提问。'
-            : '本次回答未完成，请核对已收到的内容后重试。'
+      const done = JSON.parse(event.data)
+      const { status } = done
+      elapsedMs = Number(done?.elapsedMs) || 0
+      if (!['COMPLETED', 'FINISHED'].includes(status) && !message.error) {
+        if (status === 'STEP_LIMIT')
+          message.error = '本次分析达到步骤上限，可以缩小范围后继续提问。'
+        else if (status === 'INCOMPLETE')
+          message.error = '回答生成超时，已保留已生成的内容；可以缩小范围或重新提问。'
+        else if (status === 'TIMED_OUT')
+          message.error = '本次回答超时，未生成完整内容，请稍后重试或缩小范围。'
+        else if (status === 'CANCELLED')
+          message.error = '本次回答已取消，已收到的内容已保留。'
+        else if (status === 'FAILED')
+          message.error = '本次回答生成失败，请核对已收到的内容后重试。'
+        else
+          message.error = '本次回答未完成，请核对已收到的内容后重试。'
+      }
     } catch {
       message.error ||= '运行状态读取失败，请重试。'
     }
-    message.elapsedSeconds = Math.round((Date.now() - message.time) / 1000)
+    message.elapsedSeconds = elapsedMs > 0
+      ? Math.max(1, Math.round(elapsedMs / 1000))
+      : Math.max(1, Math.round((Date.now() - message.time) / 1000))
     message.finished = true
     connectionStatus.value = 'disconnected'
     stream.close()
@@ -3062,8 +3082,11 @@ const stopGenerate = () => {
   if (eventSource) eventSource.close()
   eventSource = null
   const last = messages.value.at(-1)
-  if (connectionStatus.value === 'connecting' && last && !last.isUser)
+  if (last && !last.isUser && connectionStatus.value === 'connecting') {
     last.stopped = true
+    last.finished = true
+    last.elapsedSeconds = Math.max(1, Math.round((Date.now() - last.time) / 1000))
+  }
   connectionStatus.value = 'disconnected'
   rememberTemporarySession()
 }
@@ -4155,6 +4178,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   min-width: 19px;
   height: 18px;
   padding: 0 5px;
@@ -4164,6 +4188,8 @@ onBeforeUnmount(() => {
   line-height: 1;
   vertical-align: 3px;
   font-weight: 500;
+  white-space: nowrap;
+  word-break: keep-all;
   background: #eef2f8;
   color: #64748b;
   text-decoration: none;
@@ -5340,6 +5366,7 @@ onBeforeUnmount(() => {
   background: #eef2f8;
   color: #64748b;
   font-weight: 400;
+  white-space: nowrap;
 }
 .markdown-body :deep(.evidence-citation:hover) {
   background: #dbe7ff;

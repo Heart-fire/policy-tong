@@ -31,6 +31,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
@@ -54,6 +56,7 @@ import java.util.function.Function;
 @RestController
 @RequestMapping("/ai")
 public class PolicyController {
+    private static final Logger log = LoggerFactory.getLogger(PolicyController.class);
     private final PolicyApp policyApp;
     private final SseRunCoordinator runs;
     private final ChatModelRegistry modelRegistry;
@@ -204,6 +207,12 @@ public class PolicyController {
                             startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
                             timings, e.reason());
                 }
+                // 超时的半截回答也写入历史，刷新或重新打开会话后仍能看到已生成内容。
+                try {
+                    persistTurn(context, userId, rawChatId, mode, message, answer, sourcesRef, quickAnswer, kbScope, startedAtNanos);
+                } catch (RuntimeException persistError) {
+                    log.warn("超时回答持久化失败 traceId={} mode={}：{}", context.runId(), mode, persistError.getClass().getSimpleName());
+                }
                 return outputChars.get() > 0 ? "INCOMPLETE" : "TIMED_OUT";
             }
             context.checkActive();
@@ -213,13 +222,25 @@ public class PolicyController {
                         startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
                         timings, null);
             }
-            if (userId != null) {
-                var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get(),
-                        quickAnswer ? kbScope : null);
-                context.emit("persisted", saved);
-            }
+            persistTurn(context, userId, rawChatId, mode, message, answer, sourcesRef, quickAnswer, kbScope, startedAtNanos);
             return "COMPLETED";
         });
+    }
+
+    /** 保存用户问题与助手回答（含超时保留的半截内容），并把回答路径步骤关联到消息。 */
+    private void persistTurn(SseRunCoordinator.RunContext context, UUID userId, String rawChatId, String mode,
+                             String message, StringBuilder answer, AtomicReference<List<Object>> sourcesRef,
+                             boolean quickAnswer, KbScope kbScope, long startedAtNanos) {
+        if (userId == null) return;
+        int elapsedMs = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (System.nanoTime() - startedAtNanos) / 1_000_000));
+        var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get(),
+                quickAnswer ? kbScope : null, elapsedMs);
+        if (stepRepository != null && saved != null && saved.assistantMessageId() != null) {
+            try {
+                stepRepository.attachToMessage(context.runId(), UUID.fromString(saved.assistantMessageId()));
+            } catch (IllegalArgumentException ignored) { }
+        }
+        context.emit("persisted", saved);
     }
 
     /** 记录本轮关键阶段时间，便于区分查证、模型首块、用户首段与收尾耗时。 */

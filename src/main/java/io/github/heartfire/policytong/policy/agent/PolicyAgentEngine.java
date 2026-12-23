@@ -28,6 +28,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 /**
  * 参考 WeKnora AgentEngine 的核心 ReAct 循环：
@@ -39,10 +40,13 @@ public final class PolicyAgentEngine {
     public record Stats(int rounds, int llmCalls, int toolCalls, int failedToolCalls, int duplicateCalls,
                         boolean degraded, String stopReason) { }
 
-    public sealed interface Event permits ToolStart, ToolEnd, Finished { }
+    public sealed interface Event permits ToolStart, ToolEnd, ThinkingStep, Finished { }
     public record ToolStart(String callId, String toolName, String inputSummary, AgentStep step) implements Event { }
+    public record ThinkingStep(AgentStep step) implements Event { }
     public record ToolEnd(String callId, String toolName, AgentStep step, boolean success, int evidenceAdded) implements Event { }
     public record Finished(List<Document> documents, Stats stats) implements Event { }
+    public record SourcePlan(String firstTool, String knowledgeQuery, String webQuery,
+                             Predicate<List<Document>> applicable) { }
 
     private record Invocation(AssistantMessage.ToolCall call, AgentTool tool, String callId, JsonNode arguments,
                               String error) { }
@@ -68,6 +72,12 @@ public final class PolicyAgentEngine {
     public Flux<Event> run(String systemPrompt, String userQuestion, List<Message> history, ChatModel model,
                            ChatOptions baseOptions, ToolRegistry registry, ToolContext context,
                            EvidenceGapPolicy gapPolicy) {
+        return run(systemPrompt, userQuestion, history, model, baseOptions, registry, context, gapPolicy, null);
+    }
+
+    public Flux<Event> run(String systemPrompt, String userQuestion, List<Message> history, ChatModel model,
+                           ChatOptions baseOptions, ToolRegistry registry, ToolContext context,
+                           EvidenceGapPolicy gapPolicy, SourcePlan sourcePlan) {
         return Flux.create(sink -> {
             var sequence = new AtomicInteger();
             var documents = new LinkedHashMap<String, Document>();
@@ -90,11 +100,50 @@ public final class PolicyAgentEngine {
             if (history != null) messages.addAll(history);
             messages.add(new UserMessage(userQuestion));
 
-            var toolOptions = toolOptions(baseOptions, registry);
+            var activeRegistry = registry;
             var attempted = new LinkedHashSet<String>();
             try {
+                if (sourcePlan != null) {
+                    String selected = sourcePlan.firstTool();
+                    var observations = new LinkedHashMap<String, String>();
+                    do {
+                        checkActive(sink);
+                        boolean web = "web_search".equals(selected);
+                        var arguments = CorpusFiles.JSON.createObjectNode().put("query",
+                                web ? sourcePlan.webQuery() : sourcePlan.knowledgeQuery());
+                        if (web) arguments.put("needContent", true);
+                        var call = new AssistantMessage.ToolCall("call-" + UUID.randomUUID(), "function", selected,
+                                arguments.toString());
+                        var invocations = prepare(List.of(call), activeRegistry);
+                        var invocation = invocations.getFirst();
+                        var running = runningStep(sequence.incrementAndGet(), invocation);
+                        sink.next(new ToolStart(invocation.callId(), selected, inputSummary(invocation), running));
+                        var outcome = execute(invocations, context, attempted, deadlineNanos).getFirst();
+                        ToolResult result = outcome.result();
+                        toolCalls++;
+                        if (!result.success()) failedToolCalls++;
+                        result.documents().stream().filter(context::accepts)
+                                .forEach(document -> documents.putIfAbsent(document.getId(), document));
+                        sink.next(new ToolEnd(invocation.callId(), selected, completedStep(invocation, outcome, running),
+                                result.success(), result.documents().size()));
+                        observations.put(selected, truncate(result.success() ? result.output()
+                                : "工具执行失败：" + result.error(), config.maxToolCallOutputChars()));
+                        if (web || sourcePlan.applicable().test(List.copyOf(documents.values()))) break;
+                        activeRegistry = new ToolRegistry(registry.all().stream().filter(tool ->
+                                !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
+                        selected = "web_search";
+                    } while (toolCalls < config.maxToolCalls() && System.nanoTime() < deadlineNanos);
+                    // 首次查证由服务端执行，作为资料输入；工具消息仅承接模型实际发出的调用。
+                    messages.set(messages.size() - 1, new UserMessage(userQuestion
+                            + "\n\n服务端首轮查证结果（仅供核对）：\n" + CorpusFiles.JSON.valueToTree(observations)));
+                }
+                var toolOptions = toolOptions(baseOptions, activeRegistry);
                 while (rounds < config.maxIterations()) {
                     checkActive(sink);
+                    if (sourcePlan != null && gapPolicy != null && gapPolicy.complete(List.copyOf(documents.values()))) {
+                        stopReason = "evidence_complete";
+                        break;
+                    }
                     long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000;
                     if (remainingMs <= 0) {
                         stopReason = "time_budget";
@@ -113,7 +162,7 @@ public final class PolicyAgentEngine {
                     } catch (CancellationException e) {
                         throw e;
                     } catch (RuntimeException error) {
-                        if (documents.isEmpty()) throw new IllegalStateException("深度思考模型调用失败：" + safeMessage(error), error);
+                        if (documents.isEmpty() && sourcePlan == null) throw new IllegalStateException("深度思考模型调用失败：" + safeMessage(error), error);
                         degraded = true;
                         // 单次模型调用超时是按剩余预算裁剪的（callTimeout <= remaining < llmTimeout），应归为查证预算耗尽。
                         boolean timeout = safeMessage(error).contains("超时");
@@ -122,7 +171,7 @@ public final class PolicyAgentEngine {
                         break;
                     }
                     if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
-                        if (documents.isEmpty()) throw new IllegalStateException("深度思考模型返回为空");
+                        if (documents.isEmpty() && sourcePlan == null) throw new IllegalStateException("深度思考模型返回为空");
                         degraded = true;
                         stopReason = "empty_response";
                         break;
@@ -156,8 +205,14 @@ public final class PolicyAgentEngine {
                         break;
                     }
 
-                    messages.add(AssistantMessage.builder().content(text).toolCalls(calls).build());
-                    var invocations = prepare(calls, registry);
+                    // 模型在调用工具前给出的简短思路/计划：作为可折叠“查证思路”步骤下发，不伪造内容。
+                    if (!text.isBlank()) {
+                        AgentStep thought = AgentStep.completed(sequence.incrementAndGet(), AgentStep.LLM,
+                                "agent-thought", "查证思路", "", preview(text, 400), 0L);
+                        sink.next(new ThinkingStep(thought));
+                    }
+                    messages.add(assistant);
+                    var invocations = prepare(calls, activeRegistry);
                     int beforeSize = documents.size();
                     // 工具调用总次数预算：超出部分的调用仍要给出失败回执，保证 assistant tool_calls 与 tool 响应一一对应。
                     int budgetLeft = Math.max(0, config.maxToolCalls() - toolCalls);
@@ -175,7 +230,7 @@ public final class PolicyAgentEngine {
                         runningSteps.add(running);
                         sink.next(new ToolStart(invocation.callId(), invocation.call().name(), inputSummary(invocation), running));
                     }
-                    var outcomes = execute(invocations, context, attempted);
+                    var outcomes = execute(invocations, context, attempted, deadlineNanos);
                     var responses = new ArrayList<ToolResponseMessage.ToolResponse>();
                     for (int index = 0; index < outcomes.size(); index++) {
                         Outcome outcome = outcomes.get(index);
@@ -200,13 +255,17 @@ public final class PolicyAgentEngine {
                     messages.add(ToolResponseMessage.builder().responses(responses).build());
                     rounds++;
                     int addedThisRound = documents.size() - beforeSize;
-                    boolean progressed;
                     if (gapPolicy != null && gapPolicy.gapCount() > 0) {
-                        progressed = gapPolicy.coveredGaps(List.copyOf(documents.values())) > coverageBefore;
+                        int coverageAfter = gapPolicy.coveredGaps(List.copyOf(documents.values()));
+                        if (coverageAfter > coverageBefore) {
+                            noProgressRounds = 0;
+                        } else if (addedThisRound > 0) {
+                            // 有新资料但没有填补缺口才算停滞；工具完全未返回资料（如库内未覆盖）时允许模型继续换工具/联网搜索。
+                            noProgressRounds++;
+                        }
                     } else {
-                        progressed = addedThisRound > 0;
+                        noProgressRounds = addedThisRound > 0 ? 0 : noProgressRounds + 1;
                     }
-                    noProgressRounds = progressed ? 0 : noProgressRounds + 1;
                     if (gapPolicy != null && gapPolicy.complete(List.copyOf(documents.values()))) {
                         stopReason = "evidence_complete";
                         break;
@@ -325,37 +384,52 @@ public final class PolicyAgentEngine {
         return invocations;
     }
 
-    private List<Outcome> execute(List<Invocation> invocations, ToolContext context, Set<String> attempted) {
+    private List<Outcome> execute(List<Invocation> invocations, ToolContext context, Set<String> attempted,
+                                  long runDeadlineNanos) {
         boolean parallel = invocations.size() > 1 && invocations.stream()
                 .allMatch(item -> item.error() == null && item.tool() != null && item.tool().readOnly());
-        if (parallel) {
-            try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-                var futures = new ArrayList<Future<Outcome>>();
-                for (Invocation invocation : invocations) futures.add(executor.submit(() -> executeOne(invocation, context, attempted)));
-                var outcomes = new ArrayList<Outcome>();
-                for (int i = 0; i < futures.size(); i++) {
-                    Invocation invocation = invocations.get(i);
-                    long timeout = invocation.tool() == null ? config.toolTimeoutMs()
-                            : Math.min(config.toolTimeoutMs(), invocation.tool().timeoutMs());
-                    try {
-                        outcomes.add(futures.get(i).get(timeout, TimeUnit.MILLISECONDS));
-                    } catch (TimeoutException e) {
-                        futures.get(i).cancel(true);
-                        outcomes.add(new Outcome(invocation, ToolResult.fail("工具执行超时"), timeout));
-                    } catch (InterruptedException e) {
-                        futures.forEach(future -> future.cancel(true));
-                        Thread.currentThread().interrupt();
-                        throw new CancellationException("深度思考已取消");
-                    } catch (ExecutionException e) {
-                        outcomes.add(new Outcome(invocation, ToolResult.fail("工具执行失败：" + safeMessage(e.getCause())), 0L));
-                    }
-                }
-                return outcomes;
-            }
-        }
+        var executor = Executors.newVirtualThreadPerTaskExecutor();
         var outcomes = new ArrayList<Outcome>();
-        for (Invocation invocation : invocations) outcomes.add(executeOne(invocation, context, attempted));
-        return outcomes;
+        var futures = new ArrayList<Future<Outcome>>();
+        long parallelStarted = System.nanoTime();
+        try {
+            if (parallel) {
+                for (Invocation item : invocations) futures.add(executor.submit(() -> executeOne(item, context, attempted)));
+            }
+            for (int i = 0; i < invocations.size(); i++) {
+                Invocation invocation = invocations.get(i);
+                if (invocation.error() != null) {
+                    outcomes.add(new Outcome(invocation, ToolResult.fail(invocation.error()), 0L));
+                    continue;
+                }
+                long started = parallel ? parallelStarted : System.nanoTime();
+                long timeout = Math.min(config.toolTimeoutMs(), invocation.tool().timeoutMs());
+                long deadline = Math.min(runDeadlineNanos, started + TimeUnit.MILLISECONDS.toNanos(timeout));
+                if (!parallel && deadline <= started) {
+                    outcomes.add(new Outcome(invocation, ToolResult.fail("工具执行超时"), 0L));
+                    continue;
+                }
+                Future<Outcome> future = parallel ? futures.get(i) : executor.submit(() -> executeOne(invocation, context, attempted));
+                try {
+                    outcomes.add(future.get(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS));
+                } catch (TimeoutException e) {
+                    future.cancel(true);
+                    outcomes.add(new Outcome(invocation, ToolResult.fail("工具执行超时"),
+                            Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadline - started))));
+                } catch (InterruptedException e) {
+                    future.cancel(true);
+                    Thread.currentThread().interrupt();
+                    throw new CancellationException("深度思考已取消");
+                } catch (ExecutionException e) {
+                    if (e.getCause() instanceof CancellationException cancelled) throw cancelled;
+                    outcomes.add(new Outcome(invocation, ToolResult.fail("工具执行失败：" + safeMessage(e.getCause())), 0L));
+                }
+            }
+            return outcomes;
+        } finally {
+            futures.forEach(future -> future.cancel(true));
+            executor.shutdownNow();
+        }
     }
 
     private Outcome executeOne(Invocation invocation, ToolContext context, Set<String> attempted) {
@@ -388,9 +462,10 @@ public final class PolicyAgentEngine {
         String summary = outcome.result().success()
                 ? (outcome.result().output().isBlank() ? "完成" : preview(outcome.result().output(), 180))
                 : "失败：" + outcome.result().error();
-        // 保持 RUNNING 事件与终态事件使用同一个 step id，前端按 id upsert。
+        // 保持 RUNNING 事件与终态事件使用同一个 step id，前端按 id upsert；details 为结构化结果。
         return new AgentStep(running.id(), running.seq(), running.type(), running.name(), running.title(),
-                outcome.result().success() ? "COMPLETED" : "FAILED", running.inputSummary(), summary, outcome.durationMs());
+                outcome.result().success() ? "COMPLETED" : "FAILED", running.inputSummary(), summary,
+                outcome.durationMs(), outcome.result().details());
     }
 
     private static String title(String tool) {

@@ -13,6 +13,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -23,7 +24,10 @@ public final class PolicyChatRepository {
     private volatile boolean schemaReady;
 
     public record ConversationSummary(String id, String title, String mode, String createdAt, String updatedAt) { }
-    public record MessageView(String id, String role, String mode, String content, JsonNode sources, int ordinal, String createdAt) { }
+    public record MessageView(String id, String role, String mode, String content, JsonNode sources, int ordinal,
+                              String createdAt, List<Map<String, Object>> steps, Integer elapsedMs) { }
+    private record MessageRow(String id, String role, String mode, String content, JsonNode sources, int ordinal,
+                              String createdAt, Integer elapsedMs) { }
     public record ConversationDetail(ConversationSummary conversation, List<MessageView> messages) { }
     public record SavedTurn(String conversationId, String title, String userMessageId, String assistantMessageId) { }
     public record FavoriteSummary(String id, String title, String mode, String conversationId, String preview,
@@ -52,6 +56,7 @@ public final class PolicyChatRepository {
         applyMigration(1, "/db/policy-chat/V001__create_chat.sql");
         applyMigration(2, "/db/policy-chat/V002__favorite_collections.sql");
         applyMigration(3, "/db/policy-chat/V003__quick_answer_scope.sql");
+        applyMigration(4, "/db/policy-chat/V004__message_elapsed_ms.sql");
     }
 
     private void applyMigration(int version, String resource) throws SQLException, IOException {
@@ -129,24 +134,31 @@ public final class PolicyChatRepository {
                 }
             }
             if (summary == null) return Optional.empty();
-            List<MessageView> messages = new ArrayList<>();
+            List<MessageRow> rows = new ArrayList<>();
             try (var statement = connection.prepareStatement("""
-                    SELECT id,role,mode,content,sources,ordinal,created_at FROM policy_chat.t_message
+                    SELECT id,role,mode,content,sources,ordinal,created_at,elapsed_ms FROM policy_chat.t_message
                     WHERE user_id=? AND conversation_id=? ORDER BY ordinal, id
                     """)) {
                 statement.setObject(1, userId);
                 statement.setString(2, conversationId);
                 try (var rs = statement.executeQuery()) {
                     while (rs.next()) {
-                        messages.add(new MessageView(
+                        int elapsed = rs.getInt("elapsed_ms");
+                        Integer elapsedMs = rs.wasNull() ? null : elapsed;
+                        rows.add(new MessageRow(
                                 rs.getObject("id", UUID.class).toString(),
                                 rs.getString("role"), rs.getString("mode"), rs.getString("content"),
                                 CorpusFiles.JSON.readTree(rs.getString("sources")),
-                                rs.getInt("ordinal"), instant(rs, "created_at")));
+                                rs.getInt("ordinal"), instant(rs, "created_at"), elapsedMs));
                     }
                 }
             } catch (IOException e) {
                 throw new IllegalStateException("会话来源数据损坏", e);
+            }
+            List<MessageView> messages = new ArrayList<>();
+            for (MessageRow row : rows) {
+                messages.add(new MessageView(row.id(), row.role(), row.mode(), row.content(), row.sources(),
+                        row.ordinal(), row.createdAt(), loadSteps(connection, row.id()), row.elapsedMs()));
             }
             return Optional.of(new ConversationDetail(summary, List.copyOf(messages)));
         } catch (SQLException e) {
@@ -154,8 +166,54 @@ public final class PolicyChatRepository {
         }
     }
 
+    /** 读取助手消息关联的回答路径步骤；结构化 details 用于历史会话还原折叠思考过程。 */
+    private static List<Map<String, Object>> loadSteps(Connection connection, String messageId) {
+        if (messageId == null || messageId.isBlank()) return List.of();
+        try (var statement = connection.prepareStatement("""
+                SELECT id, seq, step_type, name, title, status, input_summary, output_summary, duration_ms, details_json
+                FROM policy_corpus.t_qa_run_step
+                WHERE message_id = ?
+                ORDER BY seq ASC, created_at ASC
+                """)) {
+            statement.setObject(1, UUID.fromString(messageId));
+            List<Map<String, Object>> steps = new ArrayList<>();
+            try (var rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("id", rs.getObject("id", UUID.class).toString());
+                    row.put("seq", rs.getInt("seq"));
+                    row.put("type", rs.getString("step_type"));
+                    row.put("name", rs.getString("name"));
+                    row.put("title", rs.getString("title"));
+                    row.put("status", rs.getString("status"));
+                    row.put("inputSummary", rs.getString("input_summary"));
+                    row.put("outputSummary", rs.getString("output_summary"));
+                    row.put("durationMs", rs.getLong("duration_ms"));
+                    String detailsRaw = rs.getString("details_json");
+                    if (detailsRaw != null && !detailsRaw.isBlank()) {
+                        try {
+                            Map<String, Object> details = CorpusFiles.JSON.readValue(detailsRaw,
+                                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+                            if (details != null && !details.isEmpty()) row.put("details", details);
+                        } catch (Exception ignored) { }
+                    }
+                    steps.add(row);
+                }
+            }
+            return List.copyOf(steps);
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
     public SavedTurn saveTurn(UUID userId, String conversationId, String mode, String userContent,
                               String assistantContent, JsonNode sources, List<UUID> quickAnswerKbIds) {
+        return saveTurn(userId, conversationId, mode, userContent, assistantContent, sources, quickAnswerKbIds, null);
+    }
+
+    public SavedTurn saveTurn(UUID userId, String conversationId, String mode, String userContent,
+                              String assistantContent, JsonNode sources, List<UUID> quickAnswerKbIds,
+                              Integer elapsedMs) {
         ensureSchema();
         String title = titleOf(userContent);
         String sourcesJson = sources == null ? "[]" : sources.toString();
@@ -193,8 +251,8 @@ public final class PolicyChatRepository {
                 UUID userMessageId = UUID.randomUUID();
                 UUID assistantMessageId = UUID.randomUUID();
                 try (var statement = connection.prepareStatement("""
-                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal,quick_answer_kb_ids)
-                        VALUES(?,?,?,?,?,?,?::jsonb,?,?)
+                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal,quick_answer_kb_ids,elapsed_ms)
+                        VALUES(?,?,?,?,?,?,?::jsonb,?,?,?)
                         """)) {
                     statement.setObject(1, userMessageId);
                     statement.setObject(2, userId);
@@ -206,12 +264,15 @@ public final class PolicyChatRepository {
                     statement.setInt(8, nextOrdinal);
                     statement.setArray(9, quickAnswerKbIds == null ? null : connection.createArrayOf("uuid",
                             quickAnswerKbIds.stream().sorted().toArray(UUID[]::new)));
+                    statement.setNull(10, java.sql.Types.INTEGER);
                     statement.executeUpdate();
                     statement.setObject(1, assistantMessageId);
                     statement.setString(4, "ASSISTANT");
                     statement.setString(6, assistantContent == null ? "" : assistantContent);
                     statement.setString(7, sourcesJson);
                     statement.setInt(8, nextOrdinal + 1);
+                    if (elapsedMs == null) statement.setNull(10, java.sql.Types.INTEGER);
+                    else statement.setInt(10, Math.max(0, elapsedMs));
                     statement.executeUpdate();
                 }
                 connection.commit();

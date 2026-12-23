@@ -29,13 +29,14 @@ public class AgentStepRepository {
             try (Connection connection = connections.open(); PreparedStatement statement = connection.prepareStatement("""
                     INSERT INTO policy_corpus.t_qa_run_step
                       (id, run_id, conversation_id, user_id, mode, seq, step_type, name, title, status,
-                       input_summary, output_summary, duration_ms)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       input_summary, output_summary, duration_ms, details_json)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb)
                     ON CONFLICT (id) DO UPDATE SET
                       status = EXCLUDED.status,
                       input_summary = EXCLUDED.input_summary,
                       output_summary = EXCLUDED.output_summary,
                       duration_ms = EXCLUDED.duration_ms,
+                      details_json = EXCLUDED.details_json,
                       updated_at = clock_timestamp()
                     """)) {
                 statement.setObject(1, id);
@@ -51,6 +52,7 @@ public class AgentStepRepository {
                 statement.setString(11, text(step.get("inputSummary"), ""));
                 statement.setString(12, text(step.get("outputSummary"), ""));
                 statement.setLong(13, Math.max(0L, durationMs));
+                statement.setString(14, json(step.get("details")));
                 statement.executeUpdate();
             }
         } catch (Exception ignored) {
@@ -58,9 +60,23 @@ public class AgentStepRepository {
         }
     }
 
+    /** 流式结束后把本次 run 的所有步骤关联到已保存的助手消息，供历史会话回放回答路径。 */
+    public void attachToMessage(String runId, UUID messageId) {
+        if (runId == null || runId.isBlank() || messageId == null) return;
+        try (Connection connection = connections.open();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE policy_corpus.t_qa_run_step SET message_id = ? WHERE run_id = ?")) {
+            statement.setObject(1, messageId);
+            statement.setString(2, runId);
+            statement.executeUpdate();
+        } catch (Exception ignored) {
+            // 关联失败不影响会话保存
+        }
+    }
+
     public List<Map<String, Object>> listByRun(String runId) throws SQLException {
         try (Connection connection = connections.open(); PreparedStatement statement = connection.prepareStatement("""
-                SELECT id, seq, step_type, name, title, status, input_summary, output_summary, duration_ms
+                SELECT id, seq, step_type, name, title, status, input_summary, output_summary, duration_ms, details_json
                 FROM policy_corpus.t_qa_run_step
                 WHERE run_id = ?
                 ORDER BY seq ASC, created_at ASC
@@ -79,10 +95,33 @@ public class AgentStepRepository {
                     row.put("inputSummary", result.getString("input_summary"));
                     row.put("outputSummary", result.getString("output_summary"));
                     row.put("durationMs", result.getLong("duration_ms"));
+                    Map<String, Object> details = parseDetails(result.getString("details_json"));
+                    if (!details.isEmpty()) row.put("details", details);
                     rows.add(row);
                 }
             }
             return rows;
+        }
+    }
+
+    private static String json(Object value) {
+        if (value == null) return "{}";
+        try {
+            String text = io.github.heartfire.policytong.policy.document.CorpusFiles.JSON.writeValueAsString(value);
+            return text.length() > 30_000 ? "{}" : text;
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private static Map<String, Object> parseDetails(String raw) {
+        if (raw == null || raw.isBlank()) return Map.of();
+        try {
+            Map<String, Object> parsed = io.github.heartfire.policytong.policy.document.CorpusFiles.JSON.readValue(
+                    raw, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+            return parsed == null ? Map.of() : parsed;
+        } catch (Exception e) {
+            return Map.of();
         }
     }
 

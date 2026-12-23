@@ -145,6 +145,22 @@ final class PolicyRegionScope {
                 suffix = String.valueOf(text.charAt(i));
             }
             if (suffix == null) { i++; continue; }
+            if (text.startsWith("市场", i) || text.startsWith("市民", i) || text.startsWith("区分", i)
+                    || text.startsWith("区域", i) || text.startsWith("区别", i)) {
+                i += suffix.length();
+                continue;
+            }
+            // 非行政区划的「X区/地区」组合，避免「部分街区」「社区」「部分地区」被当作地名。
+            // 注意不能过滤山/港/矿/林/郊：南山区、港口区、峰峰矿区、神农架林区、郊区都是真实行政区名。
+            if ("区".equals(suffix) && i > 0
+                    && "街园景小校辖片厂库牧灾商展专住社".indexOf(text.charAt(i - 1)) >= 0) {
+                i += suffix.length();
+                continue;
+            }
+            if ("地区".equals(suffix) && i > 0 && "分本该各些这一同在".indexOf(text.charAt(i - 1)) >= 0) {
+                i += suffix.length();
+                continue;
+            }
             int start = i;
             while (start > 0 && Character.UnicodeScript.of(text.charAt(start - 1)) == Character.UnicodeScript.HAN
                     && i - start < 10) {

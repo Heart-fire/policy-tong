@@ -83,6 +83,10 @@ public final class ResearchStopPolicy implements EvidenceGapPolicy {
         return covered;
     }
 
+    boolean hasApplicableEvidence(List<Document> documents) {
+        return documents.stream().anyMatch(document -> official(document) && regionCompatible(document) && sameMatter(document));
+    }
+
     private boolean covers(Aspect aspect, Document document) {
         String text = document.getText() == null ? "" : document.getText();
         String title = text(document.getMetadata(), "title");

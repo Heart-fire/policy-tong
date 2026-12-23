@@ -193,7 +193,7 @@ class PolicyCorpusIntegrationTest {
         ChatModel model = mock(ChatModel.class);
         when(model.stream(any(org.springframework.ai.chat.prompt.Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("合成样本要求甲表 [E1]"))))));
         var app = new PolicyApp(model, MessageWindowChatMemory.builder().build(), new PolicyEvidenceService(store, rewriter, 5, 0.6), quickRewriter());
-        var events = app.streamAnswer("需要什么材料", "synthetic-answer", model).collectList().block();
+        var events = app.streamAnswer("北京市需要什么材料", "synthetic-answer", model).collectList().block();
         assertEquals("sources", events.getFirst().event());
         assertTrue(events.getLast().data().toString().contains("[E1]"));
         assertTrue(events.getFirst().data().toString().contains("rawSha256"));
@@ -436,7 +436,7 @@ class PolicyCorpusIntegrationTest {
         ChatModel model = mock(ChatModel.class);
         when(model.stream(any(org.springframework.ai.chat.prompt.Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("合成回答 [E1]"))))));
         var app = new PolicyApp(model, MessageWindowChatMemory.builder().build(), service, quickRewriter());
-        var events = app.streamAnswer("合成元数据检索正文", "meta-flow-chat", model).collectList().block();
+        var events = app.streamAnswer("北京市合成元数据检索正文", "meta-flow-chat", model).collectList().block();
         assertNotNull(events);
         String sourcesJson = String.valueOf(events.getFirst().data());
         assertTrue(sourcesJson.contains("documentNo=京测〔2026〕1号"));
