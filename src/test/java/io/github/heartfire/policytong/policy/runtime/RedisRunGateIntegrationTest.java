@@ -114,7 +114,9 @@ class RedisRunGateIntegrationTest {
             var app = org.mockito.Mockito.mock(io.github.heartfire.policytong.app.PolicyApp.class);
             var model = org.mockito.Mockito.mock(org.springframework.ai.chat.model.ChatModel.class);
             org.mockito.Mockito.when(app.streamAnswer(org.mockito.ArgumentMatchers.eq("question"), org.mockito.ArgumentMatchers.startsWith("guest:"),
-                    org.mockito.ArgumentMatchers.eq(model), org.mockito.ArgumentMatchers.any(org.springframework.ai.chat.memory.ChatMemory.class))).thenReturn(reactor.core.publisher.Flux.just(
+                    org.mockito.ArgumentMatchers.eq(model), org.mockito.ArgumentMatchers.any(org.springframework.ai.chat.memory.ChatMemory.class),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any())).thenReturn(reactor.core.publisher.Flux.just(
                     new io.github.heartfire.policytong.app.PolicyApp.StreamEvent("sources", java.util.List.of(java.util.Map.of("id", "E1"))),
                     new io.github.heartfire.policytong.app.PolicyApp.StreamEvent(null, "answer [E1]")));
             var provider = new org.springframework.beans.factory.support.StaticListableBeanFactory()
@@ -139,6 +141,56 @@ class RedisRunGateIntegrationTest {
             mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                     .get("/ai/policy_app/chat/sse").param("message", " "))
                     .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        } finally { coordinator.close(); }
+    }
+
+    @Test void generationTimeoutEmitsExplicitDoneStatusAndKeepsPartialText() throws Exception {
+        var gate = new RedisRunGate(redis, prefix, 2, Duration.ofSeconds(30));
+        var coordinator = new SseRunCoordinator(gate, 2);
+        try {
+            var app = org.mockito.Mockito.mock(io.github.heartfire.policytong.app.PolicyApp.class);
+            var model = org.mockito.Mockito.mock(org.springframework.ai.chat.model.ChatModel.class);
+            var partial = reactor.core.publisher.Flux.just(
+                    new io.github.heartfire.policytong.app.PolicyApp.StreamEvent("sources", java.util.List.of(java.util.Map.of("id", "E1"))),
+                    new io.github.heartfire.policytong.app.PolicyApp.StreamEvent(null, "partial answer kept."))
+                    .concatWith(reactor.core.publisher.Flux.error(new io.github.heartfire.policytong.app.PolicyApp.GenerationTimeoutException(
+                            "IDLE_TIMEOUT", new RuntimeException("timeout"))));
+            var empty = reactor.core.publisher.Flux.<io.github.heartfire.policytong.app.PolicyApp.StreamEvent>error(
+                    new io.github.heartfire.policytong.app.PolicyApp.GenerationTimeoutException(
+                            "FIRST_CHUNK_TIMEOUT", new RuntimeException("timeout")));
+            org.mockito.Mockito.when(app.streamAnswer(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                    org.mockito.ArgumentMatchers.eq(model), org.mockito.ArgumentMatchers.any(org.springframework.ai.chat.memory.ChatMemory.class),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any())).thenReturn(partial, empty);
+            var provider = new org.springframework.beans.factory.support.StaticListableBeanFactory()
+                    .getBeanProvider(io.github.heartfire.policytong.security.guard.InputGuard.class);
+            var registry = org.mockito.Mockito.mock(io.github.heartfire.policytong.config.ChatModelRegistry.class);
+            org.mockito.Mockito.when(registry.resolve(org.mockito.ArgumentMatchers.isNull())).thenReturn(
+                    new io.github.heartfire.policytong.config.ChatModelRegistry.Resolved("deepseek-flash", model, null));
+            var controller = new io.github.heartfire.policytong.controller.PolicyController(app, coordinator, registry,
+                    org.mockito.Mockito.mock(io.github.heartfire.policytong.config.WritingTypeCatalog.class),
+                    org.mockito.Mockito.mock(io.github.heartfire.policytong.policy.chat.PolicyChatService.class), provider);
+            var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+
+            var initial = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .get("/ai/policy_app/chat/sse").param("message", "question").param("chatId", "partial-chat"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.request().asyncStarted()).andReturn();
+            initial.getAsyncResult(5_000);
+            String body = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(initial)).andReturn()
+                    .getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(body.contains("partial answer kept."), body);
+            assertTrue(body.contains("\"status\":\"INCOMPLETE\""), body);
+            assertTrue(body.contains("IDLE_TIMEOUT"), body);
+            awaitStatus("INCOMPLETE");
+
+            var second = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .get("/ai/policy_app/chat/sse").param("message", "question").param("chatId", "empty-chat"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.request().asyncStarted()).andReturn();
+            second.getAsyncResult(5_000);
+            String secondBody = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch(second)).andReturn()
+                    .getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(secondBody.contains("\"status\":\"TIMED_OUT\""), secondBody);
+            awaitStatus("TIMED_OUT");
         } finally { coordinator.close(); }
     }
 }

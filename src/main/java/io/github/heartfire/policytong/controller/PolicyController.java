@@ -166,23 +166,52 @@ public class PolicyController {
                     : (userId == null ? guestMemory : chatService.memoryFor(userId, rawChatId));
             var answer = new StringBuilder();
             var sourcesRef = new AtomicReference<List<Object>>(List.of());
-            producer.apply(memory).doOnNext(event -> {
-                context.emit(event.event(), event.data());
-                if ("sources".equals(event.event()) && event.data() instanceof List<?> list) {
-                    sourcesRef.set((List<Object>) list);
-                } else if ("step".equals(event.event()) && event.data() instanceof Map<?, ?> step && stepRepository != null) {
-                    @SuppressWarnings("unchecked") Map<String, Object> stepMap = (Map<String, Object>) step;
-                    stepRepository.upsert(context.runId(), rawChatId, userId, mode, stepMap);
-                } else if (event.event() == null && event.data() != null) {
-                    String chunk = event.data().toString();
-                    answer.append(chunk);
-                    outputChars.addAndGet(chunk.length());
+            var timings = new RunTimings();
+            context.attribute("stage", "quick".equals(mode) || "qa".equals(mode) ? "rewrite" : "research");
+            try {
+                producer.apply(memory).doOnNext(event -> {
+                    context.emit(event.event(), event.data());
+                    long now = System.nanoTime();
+                    if ("sources".equals(event.event()) && event.data() instanceof List<?> list) {
+                        sourcesRef.set((List<Object>) list);
+                        timings.markSources(now, startedAtNanos);
+                        if (!"qa".equals(mode)) context.attribute("stage", "generation");
+                    } else if ("step".equals(event.event()) && event.data() instanceof Map<?, ?> step) {
+                        if (stepRepository != null) {
+                            @SuppressWarnings("unchecked") Map<String, Object> stepMap = (Map<String, Object>) step;
+                            stepRepository.upsert(context.runId(), rawChatId, userId, mode, stepMap);
+                        }
+                    } else if (event.event() == null && event.data() != null) {
+                        String chunk = event.data().toString();
+                        answer.append(chunk);
+                        outputChars.addAndGet(chunk.length());
+                        timings.markText(now, startedAtNanos);
+                        context.attribute("stage", "generation");
+                    }
+                    var diagnostics = diagnosticsRef == null ? null : diagnosticsRef.get();
+                    if (diagnostics != null) {
+                        diagnostics.put("runId", context.runId());
+                        diagnostics.put("remainingBudgetMs", context.remainingMillis());
+                    }
+                }).doFinally(signal -> context.attribute("outputChars", String.valueOf(outputChars.get()))).blockLast();
+            } catch (PolicyApp.GenerationTimeoutException e) {
+                // 模型生成超时：已有正文时保留并标记未完成，不自动重跑；尚未产出正文时由上层重试或标记 TIMED_OUT。
+                context.failureReason(e.reason());
+                context.attribute("outputChars", String.valueOf(outputChars.get()));
+                context.attribute("stage", "generation");
+                if (!"writing".equals(mode)) {
+                    emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
+                            startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
+                            timings, e.reason());
                 }
-            }).doFinally(signal -> context.attribute("outputChars", String.valueOf(outputChars.get()))).blockLast();
+                return outputChars.get() > 0 ? "INCOMPLETE" : "TIMED_OUT";
+            }
             context.checkActive();
+            context.attribute("stage", "persistence");
             if (!"writing".equals(mode)) {
                 emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
-                        startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString());
+                        startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
+                        timings, null);
             }
             if (userId != null) {
                 var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get(),
@@ -193,18 +222,39 @@ public class PolicyController {
         });
     }
 
+    /** 记录本轮关键阶段时间，便于区分查证、模型首块、用户首段与收尾耗时。 */
+    private static final class RunTimings {
+        Long sourcesAtMs;
+        Long firstTextAtMs;
+        Long lastTextAtMs;
+
+        void markSources(long nowNanos, long startedAtNanos) {
+            if (sourcesAtMs == null) sourcesAtMs = (nowNanos - startedAtNanos) / 1_000_000;
+        }
+        void markText(long nowNanos, long startedAtNanos) {
+            long elapsed = (nowNanos - startedAtNanos) / 1_000_000;
+            if (firstTextAtMs == null) firstTextAtMs = elapsed;
+            lastTextAtMs = elapsed;
+        }
+    }
+
     private void emitAndPersistMetrics(SseRunCoordinator.RunContext context, UUID userId, String rawChatId,
                                        String mode, String model, KbScope kbScope,
                                        java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>> diagnosticsRef,
                                        long startedAtNanos, int questionChars, int answerChars, int sourceCount,
-                                       String answer) {
+                                       String answer, RunTimings timings, String failureReason) {
         try {
             Map<String, Object> diagnostics = diagnosticsRef == null || diagnosticsRef.get() == null
                     ? Map.of() : new LinkedHashMap<>(diagnosticsRef.get());
             long totalMs = Math.max(0, (System.nanoTime() - startedAtNanos) / 1_000_000);
             long retrievalMs = diagnostics.get("retrievalMs") instanceof Number n ? n.longValue() : 0L;
+            long researchMs = diagnostics.get("researchMs") instanceof Number n ? n.longValue() : 0L;
             long quickRewriteMs = "qa".equals(mode) && diagnostics.get("rewriteMs") instanceof Number n ? n.longValue() : 0L;
-            long generationMs = Math.max(0L, totalMs - retrievalMs - quickRewriteMs);
+            // 模型生成耗时由 PolicyApp 显式记录（含首块等待与流式输出）；没有生成阶段时退化为总耗时扣减。
+            long generationMs = diagnostics.get("generationMs") instanceof Number n ? n.longValue()
+                    : Math.max(0L, totalMs - retrievalMs - quickRewriteMs - researchMs);
+            Long lastTextAt = timings == null ? null : timings.lastTextAtMs;
+            long tailMs = lastTextAt == null ? 0L : Math.max(0L, totalMs - lastTextAt);
             int citationCount = 0;
             var matcher = java.util.regex.Pattern.compile("[\\[［](E\\d+)[\\]］]").matcher(answer == null ? "" : answer);
             while (matcher.find()) citationCount++;
@@ -214,12 +264,21 @@ public class PolicyController {
             List<String> kbIds = kbScope == null ? List.of()
                     : kbScope.kbIds().stream().map(UUID::toString).toList();
             Map<String, Object> metrics = new LinkedHashMap<>();
+            metrics.put("runId", context.runId());
             metrics.put("mode", mode);
             metrics.put("model", model);
             metrics.put("kbIds", kbIds);
             metrics.put("retrievalMs", retrievalMs);
+            metrics.put("researchMs", researchMs);
             metrics.put("generationMs", generationMs);
             metrics.put("totalMs", totalMs);
+            metrics.put("sourcesMs", timings == null ? null : timings.sourcesAtMs);
+            metrics.put("modelFirstChunkMs", diagnostics.get("modelFirstChunkMs"));
+            metrics.put("userFirstTextMs", diagnostics.get("userFirstTextMs"));
+            metrics.put("firstTextAtMs", timings == null ? null : timings.firstTextAtMs);
+            metrics.put("lastTextAtMs", lastTextAt);
+            metrics.put("tailMs", tailMs);
+            metrics.put("failureReason", failureReason);
             metrics.put("sourceCount", sourceCount);
             metrics.put("citationCount", citationCount);
             metrics.put("estimatedInputTokens", estimatedInput);

@@ -21,12 +21,19 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /** 根据模式加载对应 Skill；问答与深度分析只基于已入库知识库，写作模式不依赖检索。 */
 @Component
@@ -40,8 +47,22 @@ public class PolicyApp {
     private final PolicyEvidenceService evidenceService;
     private final PolicyResearchService researchService;
     private final QuickAnswerQueryRewriter quickAnswerRewriter;
+    @org.springframework.beans.factory.annotation.Value("${policy.generation.first-chunk-timeout-ms:60000}")
+    private long generationFirstChunkTimeoutMs = 60_000;
+    @org.springframework.beans.factory.annotation.Value("${policy.generation.idle-timeout-ms:30000}")
+    private long generationIdleTimeoutMs = 30_000;
 
     public record StreamEvent(String event, Object data) { }
+
+    /** 最终生成阶段的首块/流空闲超时；reason 为 FIRST_CHUNK_TIMEOUT 或 IDLE_TIMEOUT。 */
+    public static final class GenerationTimeoutException extends RuntimeException {
+        private final String reason;
+        public GenerationTimeoutException(String reason, Throwable cause) {
+            super(reason, cause);
+            this.reason = reason;
+        }
+        public String reason() { return reason; }
+    }
 
     public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
                      ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter) {
@@ -57,6 +78,15 @@ public class PolicyApp {
         this.evidenceService = evidenceService;
         this.quickAnswerRewriter = quickAnswerRewriter;
         this.researchService = researchService;
+    }
+
+    /** 测试用：显式配置最终生成阶段的首块与流空闲超时。 */
+    public PolicyApp(ChatModel defaultModel, ChatMemory chatMemory, PolicyEvidenceService evidenceService,
+                     QuickAnswerQueryRewriter quickAnswerRewriter, PolicyResearchService researchService,
+                     long generationFirstChunkTimeoutMs, long generationIdleTimeoutMs) {
+        this(defaultModel, chatMemory, evidenceService, quickAnswerRewriter, researchService);
+        this.generationFirstChunkTimeoutMs = Math.max(1L, generationFirstChunkTimeoutMs);
+        this.generationIdleTimeoutMs = Math.max(1L, generationIdleTimeoutMs);
     }
 
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model) {
@@ -109,7 +139,7 @@ public class PolicyApp {
                 var bundle = evidenceService.retrieveQuickAnswer(question, rewrite, asOf == null ? todayDate() : asOf, scope);
                 diagnostics.putAll(bundle.diagnostics());
                 output = answerWithEvidence(question, conversationId, model, memory, options, QA_PROMPT, bundle,
-                        history, rewrite.query());
+                        history, rewrite.query(), diagnostics);
             }
             diagnostics.put("historyRounds", history.size() / 2);
             if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(diagnostics, promptId));
@@ -216,14 +246,22 @@ public class PolicyApp {
                 retrievalInput = "本轮问题：" + question + "\n此前用户补充（仅用于理解本轮问题）：\n" + previous;
             }
             LocalDate requestDate = asOf == null ? todayDate() : asOf;
+            long researchStarted = System.nanoTime();
             return researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
                         case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
                         case PolicyResearchService.Result result -> {
-                            if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(result.bundle().diagnostics(), RESEARCH_PROMPT));
+                            var diagnostics = new LinkedHashMap<String, Object>(result.bundle().diagnostics());
+                            diagnostics.put("rewriteMs", rewrite.elapsedMs());
+                            diagnostics.put("rewriteStatus", rewrite.status());
+                            diagnostics.put("rewriteModel", rewrite.modelId());
+                            diagnostics.put("researchMs", elapsedMs(researchStarted));
+                            diagnostics.put("historyRounds", window.size() / 2);
+                            var shared = withPromptVersions(diagnostics, RESEARCH_PROMPT);
+                            if (diagnosticsListener != null) diagnosticsListener.accept(shared);
                             yield answerWithEvidence(question, conversationId, model, memory, options, RESEARCH_PROMPT,
-                                    result.bundle(), List.of(), question);
+                                    result.bundle(), List.of(), question, shared);
                         }
                     });
         });
@@ -232,7 +270,7 @@ public class PolicyApp {
     private Flux<StreamEvent> answerWithEvidence(String question, String conversationId, ChatModel model,
                                                  ChatMemory memory, ChatOptions options, String promptId,
                                                  PolicyEvidenceService.Bundle bundle, List<Message> history,
-                                                 String standaloneQuestion) {
+                                                 String standaloneQuestion, Map<String, Object> diagnostics) {
         var sources = bundle.evidence().stream().map(item -> {
             var source = new java.util.LinkedHashMap<String, Object>();
             source.put("id", item.id()); source.put("documentId", item.documentId());
@@ -271,12 +309,12 @@ public class PolicyApp {
                     "按政策分析技能整理条件、材料与风险并标注引用", 0L);
             stepEvents = Flux.just(new StreamEvent("step", analysisSkill.toMap()));
         } else {
-            Map<String, Object> diagnostics = bundle.diagnostics();
+            Map<String, Object> bundleDiagnostics = bundle.diagnostics();
             AgentStep answerSkill = AgentStep.completed(1, AgentStep.SKILL, "beijing-policy-answer",
                     "调用技能：政策快速回答", "快速回答模式", "固定检索链路，不调用模型自主工具", 0L);
             AgentStep retrieval = AgentStep.completed(2, AgentStep.RETRIEVAL, "knowledge_hybrid_search",
-                    "调用工具：知识库混合检索（固定链路）", String.valueOf(diagnostics.getOrDefault("rewrittenQuery", "")),
-                    retrievalSummary(bundle), diagnostics.get("retrievalMs") instanceof Number n ? n.longValue() : 0L);
+                    "调用工具：知识库混合检索（固定链路）", String.valueOf(bundleDiagnostics.getOrDefault("rewrittenQuery", "")),
+                    retrievalSummary(bundle), bundleDiagnostics.get("retrievalMs") instanceof Number n ? n.longValue() : 0L);
             stepEvents = Flux.just(new StreamEvent("step", answerSkill.toMap()), new StreamEvent("step", retrieval.toMap()));
         }
         String system = PromptRegistry.text(promptId) + "\n\n" + PromptRegistry.render("dynamic/evidence", java.util.Map.of(
@@ -301,7 +339,70 @@ public class PolicyApp {
             spec = ChatClient.create(model).prompt(new Prompt(messages, options));
         }
         Flux<StreamEvent> output = research ? stepEvents.concatWith(sourceEvent) : sourceEvent.concatWith(stepEvents);
-        return output.concatWith(streamWithCitationCorrection(spec.stream().content(), bundle.evidence()));
+        Supplier<Flux<String>> contentFactory = () -> spec.stream().content();
+        return output.concatWith(streamGenerated(contentFactory, bundle.evidence(), diagnostics));
+    }
+
+    /** 最终生成流：首块与流空闲超时保护；尚未向用户输出正文时在剩余预算内复用同一份证据重试一次。 */
+    private Flux<StreamEvent> streamGenerated(Supplier<Flux<String>> contentFactory,
+                                              List<PolicyEvidenceService.Evidence> evidence,
+                                              Map<String, Object> diagnostics) {
+        return Flux.defer(() -> {
+            var userTextEmitted = new AtomicBoolean();
+            var attempts = new AtomicInteger();
+            return attemptGeneratedStream(contentFactory, evidence, userTextEmitted, diagnostics)
+                    .onErrorResume(error -> {
+                        if (!(error instanceof GenerationTimeoutException timeout)) return Flux.error(error);
+                        if (userTextEmitted.get() || attempts.getAndIncrement() >= 1 || !withinGenerationBudget(diagnostics)) {
+                            return Flux.error(timeout);
+                        }
+                        diagnostics.put("generationRetried", true);
+                        diagnostics.put("firstFailureReason", timeout.reason());
+                        return attemptGeneratedStream(contentFactory, evidence, userTextEmitted, diagnostics);
+                    });
+        });
+    }
+
+    private Flux<StreamEvent> attemptGeneratedStream(Supplier<Flux<String>> contentFactory,
+                                                     List<PolicyEvidenceService.Evidence> evidence,
+                                                     AtomicBoolean userTextEmitted,
+                                                     Map<String, Object> diagnostics) {
+        return Flux.defer(() -> {
+            long started = System.nanoTime();
+            var receivedAny = new AtomicBoolean();
+            var firstUserText = new AtomicBoolean();
+            // 超时放在过滤空块之前：上游仍有增量（包括模型推理阶段的空文本块）就算存活，避免误判首块超时。
+            Flux<String> raw = contentFactory.get()
+                    .timeout(Mono.delay(Duration.ofMillis(Math.max(1L, generationFirstChunkTimeoutMs))),
+                            item -> Mono.delay(Duration.ofMillis(Math.max(1L, generationIdleTimeoutMs))))
+                    .filter(chunk -> chunk != null && !chunk.isEmpty())
+                    .doOnNext(chunk -> {
+                        if (receivedAny.compareAndSet(false, true)) {
+                            diagnostics.put("modelFirstChunkMs", elapsedMs(started));
+                        }
+                    })
+                    .doOnComplete(() -> diagnostics.put("modelStreamMs", elapsedMs(started)))
+                    .onErrorMap(TimeoutException.class, error -> new GenerationTimeoutException(
+                            receivedAny.get() ? "IDLE_TIMEOUT" : "FIRST_CHUNK_TIMEOUT", error));
+            return bufferedCitationStream(raw, evidence, () -> {
+                if (firstUserText.compareAndSet(false, true)) {
+                    diagnostics.put("userFirstTextMs", elapsedMs(started));
+                }
+                userTextEmitted.set(true);
+            }).doFinally(signal -> {
+                long previous = diagnostics.get("generationMs") instanceof Number n ? n.longValue() : 0L;
+                diagnostics.put("generationMs", previous + elapsedMs(started));
+            });
+        });
+    }
+
+    private static boolean withinGenerationBudget(Map<String, Object> diagnostics) {
+        if (diagnostics == null || !(diagnostics.get("remainingBudgetMs") instanceof Number n)) return true;
+        return n.longValue() >= 5_000L;
+    }
+
+    private static long elapsedMs(long startedNanos) {
+        return Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000);
     }
 
     private static String retrievalSummary(PolicyEvidenceService.Bundle bundle) {
@@ -315,7 +416,8 @@ public class PolicyApp {
     }
 
     private static java.util.Map<String, Object> withPromptVersions(java.util.Map<String, Object> diagnostics, String promptId) {
-        var merged = new java.util.LinkedHashMap<String, Object>(diagnostics == null ? java.util.Map.of() : diagnostics);
+        var merged = diagnostics instanceof LinkedHashMap ? diagnostics
+                : new java.util.LinkedHashMap<String, Object>(diagnostics == null ? java.util.Map.of() : diagnostics);
         var versions = new java.util.LinkedHashMap<String, String>();
         var ids = new java.util.ArrayList<String>();
         ids.add(promptId);
@@ -352,6 +454,12 @@ public class PolicyApp {
 
     /** 按句缓冲流式输出，对明显引错编号的句子做确定性修正后再下发。 */
     private static Flux<StreamEvent> streamWithCitationCorrection(Flux<String> content, List<PolicyEvidenceService.Evidence> evidence) {
+        return bufferedCitationStream(content, evidence, () -> { });
+    }
+
+    private static Flux<StreamEvent> bufferedCitationStream(Flux<String> content,
+                                                            List<PolicyEvidenceService.Evidence> evidence,
+                                                            Runnable onText) {
         return Flux.create(sink -> {
             StringBuilder buffer = new StringBuilder();
             var subscription = content.subscribe(chunk -> {
@@ -361,10 +469,14 @@ public class PolicyApp {
                 while ((cut = sentenceBoundary(buffer)) > 0) {
                     String sentence = buffer.substring(0, cut);
                     buffer.delete(0, cut);
+                    onText.run();
                     sink.next(new StreamEvent(null, CitationCorrector.correct(sentence, evidence)));
                 }
             }, sink::error, () -> {
-                if (!buffer.isEmpty()) sink.next(new StreamEvent(null, CitationCorrector.correct(buffer.toString(), evidence)));
+                if (!buffer.isEmpty()) {
+                    onText.run();
+                    sink.next(new StreamEvent(null, CitationCorrector.correct(buffer.toString(), evidence)));
+                }
                 sink.complete();
             });
             sink.onDispose(subscription);

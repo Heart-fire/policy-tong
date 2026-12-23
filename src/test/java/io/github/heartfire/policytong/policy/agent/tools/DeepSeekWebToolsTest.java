@@ -24,8 +24,13 @@ class DeepSeekWebToolsTest {
         server.createContext("/v1/tools/search", exchange -> {
             searchBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             byte[] response = """
-                    {"results":[{"rerank_score":2.4,"title":"社保补贴政策","url":"https://example.gov.cn/a",
-                    "snippet":"摘要","summary":"长摘要内容","content":"","site_name":"示例政府","date":"2026-12-01T00:00:00+00:00","authority":3}]}
+                    {"results":[
+                      {"rerank_score":9.1,"title":"旧政策解读","url":"https://example.com/old",
+                       "snippet":"旧摘要","summary":"","content":"","site_name":"示例旧站","date":"2025-09-16T16:00:00+00:00","authority":2},
+                      {"rerank_score":2.4,"title":"社保补贴政策","url":"https://example.gov.cn/a",
+                       "snippet":"摘要","summary":"长摘要内容","content":"","site_name":"示例政府","date":"2026-12-01T00:00:00+00:00","authority":3},
+                      {"rerank_score":5.0,"title":"未标注日期","url":"https://example.com/nodate",
+                       "snippet":"无日期摘要","summary":"","content":"","site_name":"示例无日期","date":"","authority":1}]}
                     """.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, response.length);
             exchange.getResponseBody().write(response);
@@ -45,11 +50,21 @@ class DeepSeekWebToolsTest {
             var search = new DeepSeekWebSearchTool(client, true, 5);
             var result = search.execute(CONTEXT, json("{\"query\":\"北京社保补贴\",\"count\":3}"));
             assertTrue(result.success());
-            assertEquals(1, result.documents().size());
-            var metadata = result.documents().getFirst().getMetadata();
-            assertEquals("https://example.gov.cn/a", metadata.get("source_url"));
-            assertEquals("WEB", metadata.get("source_kind"));
-            assertTrue(result.output().contains("示例政府"));
+            assertEquals(3, result.documents().size());
+            // 按发布日期倒序：最新在前，未标注日期的排最后；带时区的日期换算到东八区取日期。
+            assertEquals("https://example.gov.cn/a", result.documents().get(0).getMetadata().get("source_url"));
+            assertEquals("2026-12-01", result.documents().get(0).getMetadata().get("published_at"));
+            assertEquals("2025-09-17", result.documents().get(1).getMetadata().get("published_at"));
+            assertEquals("https://example.com/old", result.documents().get(1).getMetadata().get("source_url"));
+            assertEquals("https://example.com/nodate", result.documents().get(2).getMetadata().get("source_url"));
+            assertEquals("", result.documents().get(2).getMetadata().get("published_at"));
+            assertEquals("WEB", result.documents().get(0).getMetadata().get("source_kind"));
+            assertTrue(result.output().contains("返回 3 条结果（按发布日期倒序"));
+            assertTrue(result.output().contains("发布日期：2026-12-01"));
+            assertTrue(result.output().contains("发布日期：2025-09-17"));
+            assertTrue(result.output().contains("发布日期：未标注"));
+            assertTrue(result.output().indexOf("- [W1] 社保补贴政策") < result.output().indexOf("- [W2] 旧政策解读"));
+            assertTrue(result.output().indexOf("- [W2] 旧政策解读") < result.output().indexOf("- [W3] 未标注日期"));
             assertTrue(searchBody.get().contains("\"ori_question\":\"北京社保补贴政策\""));
 
             var fetch = new DeepSeekWebFetchTool(client, true);
@@ -101,6 +116,13 @@ class DeepSeekWebToolsTest {
         var result = new DeepSeekWebSearchTool(client, true, 5).execute(CONTEXT, json("{\"query\":\"测试\"}"));
         assertFalse(result.success());
         assertTrue(result.error().contains("API Key"));
+    }
+
+    @Test void formatsWebDatesToIsoDayInShanghaiTimezone() {
+        assertEquals("2025-09-17", DeepSeekWebSearchTool.formatDate("2025-09-16T16:00:00+00:00"));
+        assertEquals("2026-12-01", DeepSeekWebSearchTool.formatDate("2026-12-01T00:00:00+00:00"));
+        assertEquals("2026-09-23", DeepSeekWebSearchTool.formatDate("2026-09-23"));
+        assertEquals("2026-09-23", DeepSeekWebSearchTool.formatDate("2026/9/23"));
     }
 
     private static JsonNode json(String raw) {

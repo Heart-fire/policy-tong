@@ -65,9 +65,10 @@ const SYSTEM_PROMPT = `你是政策问答引用核验员，按「引用支持度
 function buildUserPrompt(item) {
   const sourceMap = new Map((item.sourceList || []).map((s) => [s.id, s]))
   const citedIds = [...new Set([...String(item.answer).matchAll(/[\[［](E\d+)[\]］]/g)].map((m) => m[1]))]
-  const evidence = citedIds.map((id) => sourceMap.get(id)).filter(Boolean).slice(0, 12)
+  // 不再截断 citedIds 为前 12 条：长回答引用编号较多时，缺失证据会被误判为 unsupported。
+  const evidence = citedIds.map((id) => sourceMap.get(id)).filter(Boolean)
   const blocks = evidence.map((s) => {
-    const text = String(s.text || s.textPreview || '').replace(/\s+/g, ' ').slice(0, 3500)
+    const text = String(s.text || s.textPreview || '').replace(/\s+/g, ' ').slice(0, 1500)
     const meta = [
       s.title, s.sourceUrl || s.url,
       s.documentNo ? `文号:${s.documentNo}` : null,
