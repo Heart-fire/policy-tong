@@ -41,9 +41,7 @@
       >
         {{ effectivenessText(source) }}
       </p>
-      <blockquote v-if="source.text" class="source-excerpt">
-        {{ source.text }}
-      </blockquote>
+      <blockquote v-if="source.text" class="source-excerpt md-content" v-html="renderMarkdown(source.text)"></blockquote>
       <p v-else class="source-meta">本次响应未包含原文摘录，可打开来源核对。</p>
     </article>
   </section>
@@ -52,6 +50,7 @@
 <script setup>
 import { computed } from 'vue'
 import { evidenceSources, effectivenessText, effectivenessTone } from '../utils/evidence.js'
+import { renderMarkdown } from '../utils/markdown.js'
 const props = defineProps({
   sources: { type: Array, default: () => [] },
   prefix: { type: String, required: true },
@@ -168,7 +167,8 @@ const items = computed(() => evidenceSources(props.sources))
   border-color: #e2e8f0;
 }
 .source-excerpt {
-  white-space: pre-wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   margin: 12px 0;
   padding: 10px 12px;
   border-left: 3px solid #93b4f5;
@@ -180,6 +180,16 @@ const items = computed(() => evidenceSources(props.sources))
   max-height: 220px;
   overflow-y: auto;
 }
+.md-content :deep(p) { margin: 0 0 8px; }
+.md-content :deep(p:last-child) { margin-bottom: 0; }
+.md-content :deep(h1), .md-content :deep(h2), .md-content :deep(h3), .md-content :deep(h4) {
+  margin: 10px 0 6px; font-weight: 700; color: #0f172a;
+}
+.md-content :deep(ul), .md-content :deep(ol) { margin: 4px 0 8px; padding-left: 20px; }
+.md-content :deep(.table-scroll) { overflow-x: auto; margin: 6px 0; }
+.md-content :deep(table) { width: 100%; border-collapse: collapse; background: #fff; font-size: 12px; }
+.md-content :deep(th), .md-content :deep(td) { padding: 5px 8px; border: 1px solid #dbe2ec; text-align: left; vertical-align: top; }
+.md-content :deep(th) { background: #f1f5f9; }
 a:focus-visible {
   outline: 2px solid #60a5fa;
   outline-offset: 2px;

@@ -76,14 +76,14 @@
                     citeNumbers(block).map((number) => `[${number}]`).join('')
                   }}</span>
                   <h3 v-if="block.kind === 'HEADING'" class="doc-heading">{{ block.text }}</h3>
-                  <pre v-else-if="block.kind === 'TABLE'" class="doc-table">{{ block.text }}</pre>
+                  <div v-else-if="block.kind === 'TABLE'" class="doc-table md-content" v-html="renderTableBlock(block.text)"></div>
                   <p v-else class="doc-paragraph">{{ block.text }}</p>
                 </div>
               </article>
               <p class="panel-footnote">已高亮本次回答引用的段落，完整内容请以官方发布为准。</p>
             </template>
             <template v-else>
-              <blockquote v-if="activeSource?.text" class="fallback-excerpt">{{ activeSource.text }}</blockquote>
+              <blockquote v-if="activeSource?.text" class="fallback-excerpt md-content" v-html="renderMarkdown(activeSource.text)"></blockquote>
               <p v-else class="panel-state">本次响应未包含原文摘录。</p>
               <p class="panel-footnote">
                 {{
@@ -104,6 +104,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { getDocumentPreview } from '../api'
 import { effectivenessText, effectivenessTone } from '../utils/evidence.js'
+import { renderMarkdown, renderTableBlock } from '../utils/markdown.js'
 
 const props = defineProps({
   open: Boolean,
@@ -554,10 +555,8 @@ h2 {
   border-radius: 8px;
   background: #f8fafc;
   color: #334155;
-  font-family: var(--policy-chat-font);
   font-size: 13px;
   line-height: 1.8;
-  white-space: pre-wrap;
   overflow-x: auto;
 }
 .fallback-excerpt {
@@ -569,8 +568,63 @@ h2 {
   color: #1f2937;
   font-size: 15px;
   line-height: 1.95;
-  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
+.md-content :deep(h1),
+.md-content :deep(h2),
+.md-content :deep(h3),
+.md-content :deep(h4) {
+  margin: 14px 0 8px;
+  color: #0f172a;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.md-content :deep(h1) { font-size: 20px; }
+.md-content :deep(h2) { font-size: 18px; }
+.md-content :deep(h3) { font-size: 16px; }
+.md-content :deep(h4) { font-size: 15px; }
+.md-content :deep(p) { margin: 0 0 10px; line-height: 1.9; }
+.md-content :deep(p:last-child) { margin-bottom: 0; }
+.md-content :deep(strong) { color: #0f172a; font-weight: 700; }
+.md-content :deep(ul),
+.md-content :deep(ol) { margin: 6px 0 10px; padding-left: 22px; line-height: 1.9; }
+.md-content :deep(li) { margin: 3px 0; }
+.md-content :deep(blockquote) {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 3px solid #cbd5e1;
+  color: #475569;
+}
+.md-content :deep(code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  font-size: 0.92em;
+}
+.md-content :deep(pre) {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  overflow-x: auto;
+}
+.md-content :deep(.table-scroll) { margin: 8px 0; overflow-x: auto; }
+.md-content :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.7;
+  background: #fff;
+}
+.md-content :deep(th),
+.md-content :deep(td) {
+  padding: 6px 10px;
+  border: 1px solid #dbe2ec;
+  text-align: left;
+  vertical-align: top;
+}
+.md-content :deep(th) { background: #f1f5f9; font-weight: 600; color: #0f172a; }
+.md-content :deep(a) { color: #2563eb; text-decoration: underline; }
 .panel-footnote {
   margin: 22px 0 0;
   padding-top: 12px;
