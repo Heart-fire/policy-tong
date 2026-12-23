@@ -4,3 +4,4 @@ beijing-policy
 policy-eligibility
 policy-effectiveness
 policy-cross-region
+policy-document-lookup
