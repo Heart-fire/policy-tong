@@ -412,6 +412,8 @@ class PolicyMainFlowTest {
                 LocalDate.of(2026, 12, 17)).collectList().block();
         var toolSteps = events.stream().filter(event -> "step".equals(event.event()))
                 .map(event -> (Map<?, ?>) event.data()).toList();
+        assertTrue(toolSteps.stream().anyMatch(step -> "query-rewrite".equals(step.get("name"))
+                && "需求梳理".equals(step.get("title"))), "深度思考应先下发需求梳理步骤");
         assertEquals(List.of("search_knowledge", "search_knowledge"),
                 toolSteps.stream().filter(step -> "search_knowledge".equals(step.get("name")) && "COMPLETED".equals(step.get("status")))
                         .map(step -> step.get("name")).toList());

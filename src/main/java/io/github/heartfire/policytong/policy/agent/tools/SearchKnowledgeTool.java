@@ -8,6 +8,7 @@ import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -50,20 +51,46 @@ public class SearchKnowledgeTool implements AgentTool {
                 ? arguments.get("topK").asInt() : 8;
         topK = Math.max(1, Math.min(topK, 20));
         List<Document> documents = evidenceService.searchForAgent(query, topK, context.kbScope(), context.requestedRegion(), context.question());
-        if (documents.isEmpty()) return ToolResult.ok("未在授权知识库中检索到与「" + query + "」匹配的政策片段。", List.of());
+        if (documents.isEmpty()) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("kind", "search_knowledge");
+            details.put("query", query);
+            details.put("count", 0);
+            details.put("items", List.of());
+            return ToolResult.ok("未在授权知识库中检索到与「" + query + "」匹配的政策片段。", List.of(), details);
+        }
         StringBuilder output = new StringBuilder("检索「" + query + "」返回 " + documents.size() + " 条片段：\n");
+        List<Map<String, Object>> items = new java.util.ArrayList<>();
         for (Document document : documents) {
             Map<String, Object> metadata = document.getMetadata();
+            String title = text(metadata, "title", "未命名资料");
+            String location = text(metadata, "location", "未知");
             output.append("- [chunkId=").append(document.getId()).append(" | documentId=")
-                    .append(text(metadata, "document_id")).append("] 《").append(text(metadata, "title", "未命名资料"))
-                    .append("》 位置：").append(text(metadata, "location", "未知"))
+                    .append(text(metadata, "document_id")).append("] 《").append(title)
+                    .append("》 位置：").append(location)
                     .append(" | 地区：").append(text(metadata, "region", "未标注"))
                     .append(" | 时效：").append(text(metadata, "validity_status", "UNKNOWN"));
             if (!text(metadata, "document_no").isBlank()) output.append(" | 文号：").append(text(metadata, "document_no"));
             if (!text(metadata, "issuing_organs").isBlank()) output.append(" | 发文机关：").append(text(metadata, "issuing_organs"));
             output.append("\n  ").append(abbreviate(document.getText(), 1200)).append("\n");
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("chunkId", document.getId());
+            item.put("documentId", text(metadata, "document_id"));
+            item.put("title", title);
+            item.put("location", location);
+            item.put("region", text(metadata, "region"));
+            item.put("validityStatus", text(metadata, "validity_status", "UNKNOWN"));
+            item.put("documentNo", text(metadata, "document_no"));
+            item.put("issuingOrgans", text(metadata, "issuing_organs"));
+            item.put("snippet", abbreviate(document.getText(), 180));
+            items.add(item);
         }
-        return ToolResult.ok(output.toString(), documents);
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("kind", "search_knowledge");
+        details.put("query", query);
+        details.put("count", items.size());
+        details.put("items", items);
+        return ToolResult.ok(output.toString(), documents, details);
     }
 
     private static String text(Map<String, Object> metadata, String key) {

@@ -247,7 +247,16 @@ public class PolicyApp {
             }
             LocalDate requestDate = asOf == null ? todayDate() : asOf;
             long researchStarted = System.nanoTime();
-            return researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
+            String rewriteSummary = rewrite.query() == null || rewrite.query().isBlank() || rewrite.query().equals(question)
+                    ? "保留原问题作为检索问题"
+                    : "改写后查询：" + rewrite.query();
+            if ("timeout".equals(rewrite.status()) || "error".equals(rewrite.status())) {
+                rewriteSummary = "需求梳理未完成（" + rewrite.status() + "），沿用原问题检索";
+            }
+            AgentStep rewriteStep = AgentStep.completed(0, AgentStep.SKILL, "query-rewrite", "需求梳理",
+                    question, rewriteSummary, rewrite.elapsedMs());
+            Flux<StreamEvent> rewriteEvent = Flux.just(new StreamEvent("step", rewriteStep.toMap()));
+            return rewriteEvent.concatWith(researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
                         case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
@@ -263,7 +272,7 @@ public class PolicyApp {
                             yield answerWithEvidence(question, conversationId, model, memory, options, RESEARCH_PROMPT,
                                     result.bundle(), List.of(), question, shared);
                         }
-                    });
+                    }));
         });
     }
 

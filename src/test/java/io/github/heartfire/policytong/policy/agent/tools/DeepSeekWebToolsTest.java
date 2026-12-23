@@ -59,6 +59,13 @@ class DeepSeekWebToolsTest {
             assertEquals("https://example.com/nodate", result.documents().get(2).getMetadata().get("source_url"));
             assertEquals("", result.documents().get(2).getMetadata().get("published_at"));
             assertEquals("WEB", result.documents().get(0).getMetadata().get("source_kind"));
+            assertEquals("web_search", result.details().get("kind"));
+            assertEquals(3, result.details().get("count"));
+            var detailItems = (java.util.List<?>) result.details().get("items");
+            assertEquals(3, detailItems.size());
+            var firstItem = (java.util.Map<?, ?>) detailItems.getFirst();
+            assertEquals("社保补贴政策", firstItem.get("title"));
+            assertEquals("2026-12-01", firstItem.get("publishedAt"));
             assertTrue(result.output().contains("返回 3 条结果（按发布日期倒序"));
             assertTrue(result.output().contains("发布日期：2026-12-01"));
             assertTrue(result.output().contains("发布日期：2025-09-17"));
@@ -72,6 +79,9 @@ class DeepSeekWebToolsTest {
             assertTrue(fetched.success());
             assertEquals("# 页面标题", fetched.documents().getFirst().getText().split("\\n")[0]);
             assertEquals("https://example.com/post", fetched.documents().getFirst().getMetadata().get("source_url"));
+            assertEquals("web_fetch", fetched.details().get("kind"));
+            assertEquals("页面标题", fetched.details().get("title"));
+            assertTrue(((Number) fetched.details().get("charCount")).intValue() > 0);
             assertTrue(fetchBody.get().contains("\"url\":\"https://example.com/post\""));
         } finally {
             server.stop(0);

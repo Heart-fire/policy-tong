@@ -8,6 +8,7 @@ import io.github.heartfire.policytong.policy.document.PolicyCorpusRepository;
 import org.springframework.ai.document.Document;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -57,19 +58,38 @@ public class ReadDocumentChunkTool implements AgentTool {
         List<Document> documents = repository.readPublishedChunks(profile, context.kbScope(), chunkId, documentId,
                 location, includeNeighbors, 6);
         if (documents.isEmpty()) {
-            return ToolResult.ok("未找到可读取的已发布片段（可能超出授权范围或位置不存在）。", List.of());
+            Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("kind", "read_document");
+            empty.put("count", 0);
+            empty.put("items", List.of());
+            return ToolResult.ok("未找到可读取的已发布片段（可能超出授权范围或位置不存在）。", List.of(), empty);
         }
         StringBuilder output = new StringBuilder("读取到 " + documents.size() + " 条原文片段：\n");
+        List<Map<String, Object>> items = new java.util.ArrayList<>();
         for (Document document : documents) {
             Map<String, Object> metadata = document.getMetadata();
+            String title = String.valueOf(metadata.getOrDefault("title", "未命名资料"));
+            String itemLocation = String.valueOf(metadata.getOrDefault("location", "未知"));
             output.append("- [chunkId=").append(document.getId()).append(" | documentId=")
                     .append(metadata.getOrDefault("document_id", "")).append("] 《")
-                    .append(metadata.getOrDefault("title", "未命名资料")).append("》 位置：")
-                    .append(metadata.getOrDefault("location", "未知")).append(" | 地区：")
+                    .append(title).append("》 位置：")
+                    .append(itemLocation).append(" | 地区：")
                     .append(metadata.getOrDefault("region", "未标注")).append("\n  ")
                     .append(SearchKnowledgeTool.abbreviate(document.getText(), 1500)).append("\n");
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("chunkId", document.getId());
+            item.put("documentId", metadata.getOrDefault("document_id", ""));
+            item.put("title", title);
+            item.put("location", itemLocation);
+            item.put("region", metadata.getOrDefault("region", ""));
+            item.put("snippet", SearchKnowledgeTool.abbreviate(document.getText(), 180));
+            items.add(item);
         }
-        return ToolResult.ok(output.toString(), documents);
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("kind", "read_document");
+        details.put("count", items.size());
+        details.put("items", items);
+        return ToolResult.ok(output.toString(), documents, details);
     }
 
     private static UUID uuid(String value, String field) {

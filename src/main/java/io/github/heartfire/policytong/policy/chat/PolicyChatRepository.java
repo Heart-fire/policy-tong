@@ -13,6 +13,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -23,7 +24,9 @@ public final class PolicyChatRepository {
     private volatile boolean schemaReady;
 
     public record ConversationSummary(String id, String title, String mode, String createdAt, String updatedAt) { }
-    public record MessageView(String id, String role, String mode, String content, JsonNode sources, int ordinal, String createdAt) { }
+    public record MessageView(String id, String role, String mode, String content, JsonNode sources, int ordinal,
+                              String createdAt, List<Map<String, Object>> steps) { }
+    private record MessageRow(String id, String role, String mode, String content, JsonNode sources, int ordinal, String createdAt) { }
     public record ConversationDetail(ConversationSummary conversation, List<MessageView> messages) { }
     public record SavedTurn(String conversationId, String title, String userMessageId, String assistantMessageId) { }
     public record FavoriteSummary(String id, String title, String mode, String conversationId, String preview,
@@ -129,7 +132,7 @@ public final class PolicyChatRepository {
                 }
             }
             if (summary == null) return Optional.empty();
-            List<MessageView> messages = new ArrayList<>();
+            List<MessageRow> rows = new ArrayList<>();
             try (var statement = connection.prepareStatement("""
                     SELECT id,role,mode,content,sources,ordinal,created_at FROM policy_chat.t_message
                     WHERE user_id=? AND conversation_id=? ORDER BY ordinal, id
@@ -138,7 +141,7 @@ public final class PolicyChatRepository {
                 statement.setString(2, conversationId);
                 try (var rs = statement.executeQuery()) {
                     while (rs.next()) {
-                        messages.add(new MessageView(
+                        rows.add(new MessageRow(
                                 rs.getObject("id", UUID.class).toString(),
                                 rs.getString("role"), rs.getString("mode"), rs.getString("content"),
                                 CorpusFiles.JSON.readTree(rs.getString("sources")),
@@ -148,9 +151,54 @@ public final class PolicyChatRepository {
             } catch (IOException e) {
                 throw new IllegalStateException("会话来源数据损坏", e);
             }
+            List<MessageView> messages = new ArrayList<>();
+            for (MessageRow row : rows) {
+                messages.add(new MessageView(row.id(), row.role(), row.mode(), row.content(), row.sources(),
+                        row.ordinal(), row.createdAt(), loadSteps(connection, row.id())));
+            }
             return Optional.of(new ConversationDetail(summary, List.copyOf(messages)));
         } catch (SQLException e) {
             throw storageError(e);
+        }
+    }
+
+    /** 读取助手消息关联的回答路径步骤；结构化 details 用于历史会话还原折叠思考过程。 */
+    private static List<Map<String, Object>> loadSteps(Connection connection, String messageId) {
+        if (messageId == null || messageId.isBlank()) return List.of();
+        try (var statement = connection.prepareStatement("""
+                SELECT id, seq, step_type, name, title, status, input_summary, output_summary, duration_ms, details_json
+                FROM policy_corpus.t_qa_run_step
+                WHERE message_id = ?
+                ORDER BY seq ASC, created_at ASC
+                """)) {
+            statement.setObject(1, UUID.fromString(messageId));
+            List<Map<String, Object>> steps = new ArrayList<>();
+            try (var rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("id", rs.getObject("id", UUID.class).toString());
+                    row.put("seq", rs.getInt("seq"));
+                    row.put("type", rs.getString("step_type"));
+                    row.put("name", rs.getString("name"));
+                    row.put("title", rs.getString("title"));
+                    row.put("status", rs.getString("status"));
+                    row.put("inputSummary", rs.getString("input_summary"));
+                    row.put("outputSummary", rs.getString("output_summary"));
+                    row.put("durationMs", rs.getLong("duration_ms"));
+                    String detailsRaw = rs.getString("details_json");
+                    if (detailsRaw != null && !detailsRaw.isBlank()) {
+                        try {
+                            Map<String, Object> details = CorpusFiles.JSON.readValue(detailsRaw,
+                                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+                            if (details != null && !details.isEmpty()) row.put("details", details);
+                        } catch (Exception ignored) { }
+                    }
+                    steps.add(row);
+                }
+            }
+            return List.copyOf(steps);
+        } catch (Exception e) {
+            return List.of();
         }
     }
 

@@ -216,6 +216,11 @@ public class PolicyController {
             if (userId != null) {
                 var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get(),
                         quickAnswer ? kbScope : null);
+                if (stepRepository != null && saved != null && saved.assistantMessageId() != null) {
+                    try {
+                        stepRepository.attachToMessage(context.runId(), UUID.fromString(saved.assistantMessageId()));
+                    } catch (IllegalArgumentException ignored) { }
+                }
                 context.emit("persisted", saved);
             }
             return "COMPLETED";

@@ -76,6 +76,7 @@ public class PolicyResearchService {
                 .concatMap(event -> switch (event) {
                     case PolicyAgentEngine.ToolStart start -> Flux.just(new Trace(start.step()));
                     case PolicyAgentEngine.ToolEnd end -> Flux.just(new Trace(end.step()));
+                    case PolicyAgentEngine.ThinkingStep thought -> Flux.just(new Trace(thought.step()));
                     case PolicyAgentEngine.Finished finished -> {
                         Map<String, Object> diagnostics = new LinkedHashMap<>();
                         diagnostics.put("agentRounds", finished.stats().rounds());

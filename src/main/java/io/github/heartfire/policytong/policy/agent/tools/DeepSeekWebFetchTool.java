@@ -79,7 +79,14 @@ public class DeepSeekWebFetchTool implements AgentTool {
             String output = "抓取网页：" + title + "\nURL：" + raw + "\n"
                     + (truncated ? "（正文已截断至 " + MAX_CONTENT_CHARS + " 字符）\n" : "")
                     + "正文：\n" + shown;
-            return ToolResult.ok(output, List.of(document));
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("kind", "web_fetch");
+            details.put("url", raw);
+            details.put("title", title);
+            details.put("charCount", shown.length());
+            details.put("truncated", truncated);
+            details.put("preview", SearchKnowledgeTool.abbreviate(shown, 220));
+            return ToolResult.ok(output, List.of(document), details);
         } catch (RuntimeException e) {
             return ToolResult.fail(e.getMessage() == null ? "网页抓取失败" : e.getMessage());
         }

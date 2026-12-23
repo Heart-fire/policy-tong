@@ -15,12 +15,13 @@ public final class PolicyChatRepositoryView {
     }
 
     public record Message(String id, String role, String mode, String content,
-                          Object sources, int ordinal, String createdAt) { }
+                          Object sources, int ordinal, String createdAt, List<java.util.Map<String, Object>> steps) { }
 
     public record Detail(Summary conversation, List<Message> messages) {
         public static Detail of(PolicyChatRepository.ConversationDetail detail) {
             return new Detail(Summary.of(detail.conversation()), detail.messages().stream()
-                    .map(m -> new Message(m.id(), m.role(), m.mode(), m.content(), m.sources(), m.ordinal(), m.createdAt()))
+                    .map(m -> new Message(m.id(), m.role(), m.mode(), m.content(), m.sources(), m.ordinal(),
+                            m.createdAt(), m.steps() == null ? List.of() : m.steps()))
                     .toList());
         }
     }

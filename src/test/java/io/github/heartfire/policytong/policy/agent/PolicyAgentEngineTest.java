@@ -55,7 +55,8 @@ class PolicyAgentEngineTest {
             @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) {
                 calls.incrementAndGet();
                 return ToolResult.ok("结果：" + args.path("query").asText(),
-                        List.of(new Document(docId, "政策正文 " + docId, Map.of("title", "测试政策"))));
+                        List.of(new Document(docId, "政策正文 " + docId, Map.of("title", "测试政策"))),
+                        Map.of("kind", "search_knowledge", "count", 1));
             }
         };
     }
@@ -73,6 +74,7 @@ class PolicyAgentEngineTest {
         assertEquals(1, starts.size());
         assertEquals(starts.getFirst().step().id(), ends.getFirst().step().id());
         assertEquals("COMPLETED", ends.getFirst().step().status());
+        assertEquals("search_knowledge", ends.getFirst().step().details().get("kind"));
         var finished = (PolicyAgentEngine.Finished) events.getLast();
         assertEquals(1, finished.documents().size());
         assertEquals(1, finished.stats().rounds());
@@ -83,6 +85,23 @@ class PolicyAgentEngineTest {
         var options = (ToolCallingChatOptions) second.getOptions();
         assertFalse(options.getInternalToolExecutionEnabled());
         assertEquals(1, options.getToolCallbacks().size());
+    }
+
+    @Test void emitsThinkingStepWhenModelProvidesPlanTextWithToolCalls() {
+        var calls = new AtomicInteger();
+        var planCall = AssistantMessage.builder().content("先检索海淀区补贴原文核对材料。")
+                .toolCalls(List.of(new AssistantMessage.ToolCall("c1", "function", "search_knowledge", "{\"query\":\"海淀补贴\"}")))
+                .build();
+        var model = new ScriptedModel(planCall, "证据足够");
+        var events = new PolicyAgentEngine(AgentConfig.defaults())
+                .run("系统", "问题", List.of(), model, null,
+                        new ToolRegistry(List.of(echoTool("search_knowledge", calls, "doc-1"))), CONTEXT)
+                .collectList().block();
+        var thoughts = events.stream().filter(e -> e instanceof PolicyAgentEngine.ThinkingStep)
+                .map(e -> ((PolicyAgentEngine.ThinkingStep) e).step()).toList();
+        assertEquals(1, thoughts.size());
+        assertEquals("agent-thought", thoughts.getFirst().name());
+        assertTrue(thoughts.getFirst().outputSummary().contains("先检索海淀区补贴原文"));
     }
 
     @Test void toolFailureIsReturnedToModelAndLoopContinues() {
@@ -224,6 +243,50 @@ class PolicyAgentEngineTest {
         var finished = (PolicyAgentEngine.Finished) events.getLast();
         assertEquals("evidence_complete", finished.stats().stopReason());
         assertEquals(1, finished.stats().rounds());
+    }
+
+    @Test void gapPolicyAllowsSwitchingToWebSearchAfterEmptyKnowledgeRounds() {
+        var kbCalls = new AtomicInteger();
+        var webCalls = new AtomicInteger();
+        AgentTool emptyKnowledge = new AgentTool() {
+            @Override public String name() { return "search_knowledge"; }
+            @Override public String description() { return "空知识库检索"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\"}"; }
+            @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) {
+                kbCalls.incrementAndGet();
+                return ToolResult.ok("未检索到政策片段。", List.of());
+            }
+        };
+        AgentTool webSearch = new AgentTool() {
+            @Override public String name() { return "web_search"; }
+            @Override public String description() { return "联网搜索"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\"}"; }
+            @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) {
+                webCalls.incrementAndGet();
+                return ToolResult.ok("找到官方指南",
+                        List.of(Document.builder().id("web-doc").text("申请材料：身份证").build()));
+            }
+        };
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q1\"}"),
+                ScriptedModel.toolCall("c2", "search_knowledge", "{\"query\":\"q2\"}"),
+                ScriptedModel.toolCall("c3", "web_search", "{\"query\":\"西湖区 灵活就业 补贴 材料\"}"),
+                "结束");
+        EvidenceGapPolicy policy = new EvidenceGapPolicy() {
+            @Override public int gapCount() { return 1; }
+            @Override public int coveredGaps(List<Document> documents) {
+                return documents.stream().anyMatch(d -> "web-doc".equals(d.getId())) ? 1 : 0;
+            }
+        };
+        var events = new PolicyAgentEngine(AgentConfig.defaults())
+                .run("系统", "问题", List.of(), model, null,
+                        new ToolRegistry(List.of(emptyKnowledge, webSearch)), CONTEXT, policy)
+                .collectList().block();
+        assertEquals(2, kbCalls.get());
+        assertEquals(1, webCalls.get());
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertTrue(finished.stats() != null);
+        assertEquals("evidence_complete", finished.stats().stopReason());
     }
 
     @Test void stopsWhenTimeBudgetIsExhausted() {

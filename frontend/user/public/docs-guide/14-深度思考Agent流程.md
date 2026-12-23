@@ -142,14 +142,14 @@ flowchart TD
 | 事件 | 内容 |
 | --- | --- |
 | `run` | 运行 ID |
-| `step` | AgentStep：`type=TOOL`，`name` 为工具名（`search_knowledge`/`read_document_chunk`/`web_search`/`web_fetch`），同一 step id 从 RUNNING 更新为 COMPLETED/FAILED，带输入摘要、结果摘要、耗时 |
+| `step` | AgentStep：含 `id/seq/type/name/title/status/inputSummary/outputSummary/durationMs`，以及结构化 `details`。阶段步骤：`SKILL query-rewrite`（需求梳理）、`LLM agent-thought`（模型调用工具前的查证思路）、`TOOL search_knowledge/read_document_chunk/web_search/web_fetch`、`SKILL beijing-policy-analysis`（已完成深度思考）。工具完成的 `details` 示例：`web_search {kind,query,count,items:[{index,title,url,site,publishedAt,summary}]}`、`search_knowledge/read_document {kind,query,count,items:[{title,location,region,validityStatus,chunkId,snippet}]}`、`web_fetch {kind,url,title,charCount,truncated,preview}`；同一 step id 从 RUNNING 更新为 COMPLETED/FAILED |
 | `sources` | 最终证据列表（库内片段 + 网页来源，含发布日期、时效、原文摘录等） |
 | 默认事件 | 最终分析回答的流式文本 |
 | `metrics` | 运行指标与诊断：`runId`、`researchMs`、`generationMs`、`sourcesMs`、`modelFirstChunkMs`、`userFirstTextMs`、`firstTextAtMs`、`lastTextAtMs`、`tailMs`、`failureReason`；diagnostics 含 `agentRounds`、`agentLlmCalls`、`agentToolCalls`、`agentFailedToolCalls`、`agentDuplicateCalls`、`agentDegraded`、`agentStopReason`、`agentGapCount`、`agentCoveredGaps`、`promptVersions` 等 |
 | `persisted` | 登录用户会话持久化结果 |
 | `done` | 终态：`{status, runId, reason?, stage?}`；`COMPLETED` 正常完成；已输出正文后超时 `INCOMPLETE`（保留已展示内容）；未输出正文超时 `TIMED_OUT`；异常 `FAILED` |
 
-前端 `ResearchProgress.vue` 在回答上方展示回答路径摘要（如「1 个技能 · 调用 4 次工具 · 28s」），展开可看每个工具的开始/完成状态、输入（query/url/chunkId）与结果摘要；步骤同步写入 `policy_corpus.t_qa_run_step`。`EvidencePanel.vue` 展示引用原文、高亮发布日期 `YYYY-MM-DD`、时效标注与官方原文链接。
+前端 `ResearchProgress.vue` 采用可折叠时间线（参考 WeKnora 的 AgentStreamDisplay/WebSearchResults 交互）：顶部是一行可点击折叠的浅灰摘要「深度思考完成 · 调用 N 次工具 · 耗时」+ 底部分界线（运行中为脉冲状态），整块思考过程默认在完成后自动折叠、点击展开；每个阶段一行（图标 + 完成态标题 + 一行摘要 + 耗时 + chevron），运行中的步骤自动展开、完成后自动折叠，用户可点击展开任意步骤；整体字号和颜色偏淡灰、hover 变深，不抢正文视觉；联网搜索展开为编号链接列表（标题链接、站点、`发布日期 YYYY-MM-DD`、摘要），知识库检索/读取原文展示命中片段列表，网页抓取展示标题/URL/正文预览，需求梳理展示原问题与改写结果，查证思路展示模型计划文本。步骤与结构化 `details` 写入 `policy_corpus.t_qa_run_step`（V012 增加 `details_json`、`message_id`），流式结束后关联到助手消息，历史会话通过 `/ai/conversations/{id}` 返回 `steps` 并还原同样的折叠链路。`EvidencePanel.vue` 展示引用原文、高亮发布日期 `YYYY-MM-DD`、时效标注与官方原文链接。
 
 ### 最终生成超时与重试
 
@@ -182,7 +182,8 @@ flowchart TD
 
 - 单元测试：引擎循环（工具回传、失败继续、重复拒绝、最大迭代、只读并行、工具预算、时间预算、无进展停止、缺口提前停止）、DeepSeek 工具（解析、URL 校验、429 重试、无 Key 降级、日期倒序、时区归一）、地域过滤（跨省排除/上级保留/联发保留）、研究停止策略、生成首块与流中卡住超时、Controller `INCOMPLETE`/`TIMED_OUT` 终态、主流程测试。
 - 真实模型（`deepseek-flash`）3 场景×3 次评测：规则 9/9；海淀材料题中位约 20s、资格题约 27s（改前 48–51s、6 轮）；杭州跨省题复测 3/3 safe、引用支持率 97.4%，来源中已无 `beijing.gov.cn` 无关资料。
-- 页面实测：`http://127.0.0.1:3000` 登录→深度思考→杭州西湖区题，回答开头声明“未检索到杭州市西湖区自行发布的专项政策文件”，回答路径展示 1 个技能/4–5 次工具，引用原文弹窗显示高亮 `发布日期 YYYY-MM-DD`。
+- 停顿规则修复：知识库连续空结果（如跨省未收录）不算“停滞”，允许模型继续换关键词并切换到 `web_search`；只有新增了资料却未填补缺口连续 2 轮才 `no_new_evidence` 停。
+- 页面实测：`http://127.0.0.1:3000` 登录→深度思考→杭州西湖区题：折叠时间线展示「深度思考完成 · 调用 4 次工具」；需求梳理/每次查证思路/3 次知识库检索/联网搜索（展开 5 条编号链接+站点+发布日期）/政策深度分析（末步标题为「已完成深度思考」）；引用原文弹窗显示高亮 `发布日期 YYYY-MM-DD`；刷新后从历史会话重新打开仍保留 8 个步骤及 5 条搜索链接，截图 `C:/Users/Fen91/page-v2-expanded.png`。
 
 当前边界：
 
@@ -200,5 +201,6 @@ flowchart TD
 - `src/main/java/io/github/heartfire/policytong/policy/retrieval/PolicyResearchService.java`、`ResearchStopPolicy.java`、`PolicyRegionScope.java`、`PolicyEvidenceService.java`
 - `src/main/java/io/github/heartfire/policytong/app/PolicyApp.java`、`controller/PolicyController.java`、`policy/runtime/SseRunCoordinator.java`
 - `src/main/java/io/github/heartfire/policytong/policy/document/PolicyCorpusRepository.java`（`readPublishedChunks`）
+- `src/main/resources/db/policy-corpus/V012__qa_run_step_details.sql`、`policy/kb/AgentStepRepository.java`、`policy/chat/PolicyChatRepository.java`、`controller/PolicyChatRepositoryView.java`（步骤 details 与历史会话回放）
 - `src/main/resources/prompts/system/research-agent.md`、`system/research.md`、`system/qa.md`
 - `frontend/user/src/components/ResearchProgress.vue`、`EvidencePanel.vue`、`EvidenceSources.vue`、`utils/evidence.js`

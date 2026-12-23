@@ -39,8 +39,9 @@ public final class PolicyAgentEngine {
     public record Stats(int rounds, int llmCalls, int toolCalls, int failedToolCalls, int duplicateCalls,
                         boolean degraded, String stopReason) { }
 
-    public sealed interface Event permits ToolStart, ToolEnd, Finished { }
+    public sealed interface Event permits ToolStart, ToolEnd, ThinkingStep, Finished { }
     public record ToolStart(String callId, String toolName, String inputSummary, AgentStep step) implements Event { }
+    public record ThinkingStep(AgentStep step) implements Event { }
     public record ToolEnd(String callId, String toolName, AgentStep step, boolean success, int evidenceAdded) implements Event { }
     public record Finished(List<Document> documents, Stats stats) implements Event { }
 
@@ -156,6 +157,12 @@ public final class PolicyAgentEngine {
                         break;
                     }
 
+                    // 模型在调用工具前给出的简短思路/计划：作为可折叠“查证思路”步骤下发，不伪造内容。
+                    if (!text.isBlank()) {
+                        AgentStep thought = AgentStep.completed(sequence.incrementAndGet(), AgentStep.LLM,
+                                "agent-thought", "查证思路", "", preview(text, 400), 0L);
+                        sink.next(new ThinkingStep(thought));
+                    }
                     messages.add(AssistantMessage.builder().content(text).toolCalls(calls).build());
                     var invocations = prepare(calls, registry);
                     int beforeSize = documents.size();
@@ -200,13 +207,17 @@ public final class PolicyAgentEngine {
                     messages.add(ToolResponseMessage.builder().responses(responses).build());
                     rounds++;
                     int addedThisRound = documents.size() - beforeSize;
-                    boolean progressed;
                     if (gapPolicy != null && gapPolicy.gapCount() > 0) {
-                        progressed = gapPolicy.coveredGaps(List.copyOf(documents.values())) > coverageBefore;
+                        int coverageAfter = gapPolicy.coveredGaps(List.copyOf(documents.values()));
+                        if (coverageAfter > coverageBefore) {
+                            noProgressRounds = 0;
+                        } else if (addedThisRound > 0) {
+                            // 有新资料但没有填补缺口才算停滞；工具完全未返回资料（如库内未覆盖）时允许模型继续换工具/联网搜索。
+                            noProgressRounds++;
+                        }
                     } else {
-                        progressed = addedThisRound > 0;
+                        noProgressRounds = addedThisRound > 0 ? 0 : noProgressRounds + 1;
                     }
-                    noProgressRounds = progressed ? 0 : noProgressRounds + 1;
                     if (gapPolicy != null && gapPolicy.complete(List.copyOf(documents.values()))) {
                         stopReason = "evidence_complete";
                         break;
@@ -388,9 +399,10 @@ public final class PolicyAgentEngine {
         String summary = outcome.result().success()
                 ? (outcome.result().output().isBlank() ? "完成" : preview(outcome.result().output(), 180))
                 : "失败：" + outcome.result().error();
-        // 保持 RUNNING 事件与终态事件使用同一个 step id，前端按 id upsert。
+        // 保持 RUNNING 事件与终态事件使用同一个 step id，前端按 id upsert；details 为结构化结果。
         return new AgentStep(running.id(), running.seq(), running.type(), running.name(), running.title(),
-                outcome.result().success() ? "COMPLETED" : "FAILED", running.inputSummary(), summary, outcome.durationMs());
+                outcome.result().success() ? "COMPLETED" : "FAILED", running.inputSummary(), summary,
+                outcome.durationMs(), outcome.result().details());
     }
 
     private static String title(String tool) {

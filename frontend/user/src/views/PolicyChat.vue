@@ -1754,6 +1754,7 @@ async function selectSession(session) {
         isUser: message.role === 'USER',
         mode: message.mode,
         sources: Array.isArray(message.sources) ? message.sources : [],
+        steps: Array.isArray(message.steps) ? message.steps : [],
         time: message.createdAt
           ? new Date(message.createdAt).getTime()
           : Date.now(),
@@ -2221,6 +2222,7 @@ async function continueFromFavorite(fav) {
       isUser: message.role === 'USER',
       mode: message.mode,
       sources: Array.isArray(message.sources) ? message.sources : [],
+      steps: Array.isArray(message.steps) ? message.steps : [],
       time: message.createdAt ? new Date(message.createdAt).getTime() : Date.now(),
       finished: true
     }))
@@ -4155,6 +4157,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   min-width: 19px;
   height: 18px;
   padding: 0 5px;
@@ -4164,6 +4167,8 @@ onBeforeUnmount(() => {
   line-height: 1;
   vertical-align: 3px;
   font-weight: 500;
+  white-space: nowrap;
+  word-break: keep-all;
   background: #eef2f8;
   color: #64748b;
   text-decoration: none;
@@ -5340,6 +5345,7 @@ onBeforeUnmount(() => {
   background: #eef2f8;
   color: #64748b;
   font-weight: 400;
+  white-space: nowrap;
 }
 .markdown-body :deep(.evidence-citation:hover) {
   background: #dbe7ff;
