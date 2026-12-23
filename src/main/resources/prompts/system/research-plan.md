@@ -1,5 +1,5 @@
 ---
-name: beijing-policy-research-plan
+name: policy-research-plan
 description: 根据已发布的库内证据决定是否需要补查。
 ---
 

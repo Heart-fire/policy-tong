@@ -279,8 +279,7 @@ const baseLabels = {
   search_knowledge: '知识库检索',
   web_search: '搜索',
   web_fetch: '抓取网页',
-  read_document_chunk: '读取原文',
-  'beijing-policy-analysis': '政策深度分析'
+  read_document_chunk: '读取原文'
 }
 
 const runningLabels = {
@@ -289,14 +288,13 @@ const runningLabels = {
   search_knowledge: '正在检索知识库…',
   web_search: '正在搜索…',
   web_fetch: '正在抓取网页…',
-  read_document_chunk: '正在读取原文…',
-  'beijing-policy-analysis': '正在整理分析…'
+  read_document_chunk: '正在读取原文…'
 }
 
 const toolNames = new Set(['search_knowledge', 'web_search', 'web_fetch', 'read_document_chunk'])
 
 function stepTitle(step) {
-  if (step.name === 'beijing-policy-analysis') {
+  if (step.name === 'policy-analysis' || step.name === 'beijing-policy-analysis') {
     if (step.status === 'RUNNING') return '正在深度思考…'
     if (step.status === 'FAILED') return '深度思考失败'
     return '已完成深度思考'

@@ -51,12 +51,21 @@ public final class PromptRegistry {
         return get(id).body();
     }
 
+    /** 固定的应用 Skill 资源，由业务路由选择加载。 */
+    public static String skill(String id, String file) {
+        String key = "/skills/" + id + "/" + file;
+        return CACHE.computeIfAbsent(key, path -> loadResource(path, path)).body();
+    }
+
     public static String render(String id, Map<String, ?> variables) {
         return get(id).render(variables);
     }
 
     private static Prompt load(String id) {
-        String path = "/prompts/" + id + ".md";
+        return loadResource(id, "/prompts/" + id + ".md");
+    }
+
+    private static Prompt loadResource(String id, String path) {
         try (InputStream input = PromptRegistry.class.getResourceAsStream(path)) {
             if (input == null) throw new IllegalStateException("未找到提示词：" + id);
             String body = new String(input.readAllBytes(), StandardCharsets.UTF_8);

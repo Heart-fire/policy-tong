@@ -56,7 +56,7 @@ public class ReadDocumentChunkTool implements AgentTool {
         boolean includeNeighbors = arguments.path("includeNeighbors").asBoolean(false);
         if (chunkId == null && documentId == null) return ToolResult.fail("需要提供 chunkId 或 documentId");
         List<Document> documents = repository.readPublishedChunks(profile, context.kbScope(), chunkId, documentId,
-                location, includeNeighbors, 6);
+                location, includeNeighbors, 6).stream().filter(context::accepts).toList();
         if (documents.isEmpty()) {
             Map<String, Object> empty = new LinkedHashMap<>();
             empty.put("kind", "read_document");

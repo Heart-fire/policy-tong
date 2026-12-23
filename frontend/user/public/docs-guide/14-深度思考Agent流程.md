@@ -22,9 +22,10 @@ flowchart TD
     B -->|拦截| X["SSE error + REJECTED"]:::stop
     B -->|通过| C["读取 5 轮完整历史<br/>qwen3.7-flash 改写 + 意图判断"]:::entry
     C -->|SMALL_TALK| S["不检索<br/>small-talk 提示词自然回复"]:::output
-    C -->|指代不明| Q["sources=[]，追问具体事项"]:::output
-    C -->|POLICY| D["PolicyResearchService.investigate<br/>system/research-agent + ToolContext<br/>kbScope / 基准日 / 请求地区"]:::agent
-    D --> E["PolicyAgentEngine ReAct 循环<br/>最多 6 轮 / 工具 ≤8 次 / 查证预算 60s"]:::agent
+    C -->|事项或必要办理地不明| Q["sources=[]，通俗追问或回复选项表"]:::output
+    C -->|查证范围已确定| D["PolicyResearchService.investigate<br/>通用政策提示词 + 按需加载地域 Skill<br/>授权库 / 基准日 / 请求地区"]:::agent
+    D --> R["服务端先选来源<br/>库外直接联网；库内没有适用证据或超时后联网"]:::agent
+    R --> E["PolicyAgentEngine ReAct 循环<br/>最多 6 轮 / 工具 ≤8 次 / 查证预算 60s"]:::agent
     E --> F["① Think：模型 function calling<br/>（框架自动工具执行关闭）"]:::generate
     F -->|返回 tool_calls| G["② Analyze：空回复重试 / 重复响应 / 预算判断"]:::decision
     G --> H["③ Act：只读工具同轮并行<br/>超时 / 异常 / 重复调用 → tool 结果"]:::generate
@@ -55,7 +56,7 @@ flowchart TD
 | --- | --- | --- |
 | Think | 把系统提示词、问题与工具定义发给模型（`internalToolExecutionEnabled=false`） | 单次调用虚拟线程；超时取 `min(LLM 120s, 当前查证剩余预算)`；瞬时错误（timeout/429/5xx/overloaded/connection reset）重试 2 次，退避 1s、2s |
 | Analyze | 判断自然停止、继续调用工具或终止 | 自然停止（无 tool_calls 且有正文）进入回答；空回复追加 nudge 重试最多 2 次；连续 2 轮完全相同响应终止；达到最大迭代/工具总次数/时间预算终止 |
-| Act | 执行本轮 `tool_calls` | 单轮最多 4 个调用；只读工具同轮虚拟线程并行；单工具超时 60s；输出截断 8000 字符；超出工具总次数的调用返回失败回执；参数不是合法 JSON/未知工具/重复相同工具+参数返回错误 tool 结果 |
+| Act | 执行本轮 `tool_calls` | 单轮最多 4 个调用；只读工具同轮虚拟线程并行；工具超时受本轮剩余预算约束，查库上限 8s；输出截断 8000 字符；超出工具总次数的调用返回失败回执；参数不是合法 JSON/未知工具/重复相同工具+参数返回错误 tool 结果 |
 | Observe | 追加带 `tool_calls` 的 assistant 消息和 `tool` 结果消息 | 证据池按文档 id 去重；按缺口策略判断本轮是否有新覆盖，连续 2 轮无进展停止；覆盖全部缺口后提前进入作答 |
 
 ### 证据缺口策略
@@ -101,9 +102,9 @@ flowchart TD
 ### 4.3 `web_search`（DeepSeek Search API）
 
 - 接口：`POST {DEEPSEEK_BASE_URL}/v1/tools/search`，Bearer `DEEPSEEK_API_KEY`。
-- 参数：`query`（必填）、`count`（1–10，默认 5，受配置上限 `policy.research.web.max-count` 约束，默认 5）、`needContent`（默认 false）；同时把用户原问题作为 `ori_question` 传给搜索接口。
+- 参数：`query`（必填）、`count`（1–10，默认 5，受配置上限 `policy.research.web.max-count` 约束，默认 5）、`needContent`（默认 false，服务端首轮联网时启用）。
 - 解析字段：`title`、`url`、`snippet`、`summary`、`content`、`site_name`、`date`、`authority`、`rerank_score`。
-- 排序与日期：返回结果按发布日期**倒序**（最新在前）；无日期/无法解析的排最后，同日保持搜索相关度顺序；带时区的时间换算到东八区取日期并统一为 `YYYY-MM-DD`，输出明确写 `返回 N 条结果（按发布日期倒序…）` 与每条 `发布日期：YYYY-MM-DD/未标注`。
+- 排序与日期：排除明确不适用的地域结果；其余按发布日期倒序，无日期/无法解析的排最后，同日保持搜索相关度顺序。带时区的时间换算到东八区取日期并统一为 `YYYY-MM-DD`。
 - 结果处理：网页内容标记为不可信线索，作为 `source_kind=WEB` 的文档进入证据池，保留 URL、站点、规范发布日期、权威性和抓取时间；输出中提示模型优先参考官方来源。
 
 ### 4.4 `web_fetch`（DeepSeek Fetch API）
@@ -116,10 +117,11 @@ flowchart TD
 
 ### 4.5 联网使用策略
 
-`prompts/system/research-agent.md` 约定：
+服务端从独立问题确定适用范围。用户已明确城市并希望比较区县时，可以按城市继续查证。默认知识库覆盖由 `POLICY_DEFAULT_KB_REGIONS` 指定（默认北京市）。超出覆盖时由服务端直接调用 `web_search`；库内没有适用证据、检索失败或超时，自动从知识库切换到联网。已确认在北京办理时，补充 `beijing-policy` Skill 的市区核对规则和来源指引。
 
-- 首轮先列出会影响结论的证据缺口（适用对象/资格条件、材料、受理地点、当前效力），再按缺口调用工具；
-- 先用知识库工具；未覆盖该地区/政策或证据不足时，直接调用 `web_search`，需要阅读全文时再 `web_fetch`；
+`prompts/system/research-agent.md` 约定后续查证：
+
+- 根据首轮已拿到的资料，补查会影响结论的证据缺口，必要时读取官方网页正文；
 - 每轮只补仍可通过工具解决的缺口；已有同事项、同地区官方原文覆盖后立即进入作答，不浏览地址/电话等不影响结论的信息；
 - 缺个人情况（收入、是否取得合法收入、所在街道等）不在工具中反复检索，留给最终回答向用户确认；
 - 不重复相同工具+参数的调用；连续两轮没有新增能填补缺口的证据时停止查证并写明缺口；
@@ -142,7 +144,7 @@ flowchart TD
 | 事件 | 内容 |
 | --- | --- |
 | `run` | 运行 ID |
-| `step` | AgentStep：含 `id/seq/type/name/title/status/inputSummary/outputSummary/durationMs`，以及结构化 `details`。阶段步骤：`SKILL query-rewrite`（需求梳理）、`LLM agent-thought`（模型调用工具前的查证思路）、`TOOL search_knowledge/read_document_chunk/web_search/web_fetch`、`SKILL beijing-policy-analysis`（已完成深度思考）。工具完成的 `details` 示例：`web_search {kind,query,count,items:[{index,title,url,site,publishedAt,summary}]}`、`search_knowledge/read_document {kind,query,count,items:[{title,location,region,validityStatus,chunkId,snippet}]}`、`web_fetch {kind,url,title,charCount,truncated,preview}`；同一 step id 从 RUNNING 更新为 COMPLETED/FAILED |
+| `step` | AgentStep：含 `id/seq/type/name/title/status/inputSummary/outputSummary/durationMs`，以及结构化 `details`。阶段步骤：`SKILL query-rewrite`（需求梳理）、`LLM agent-thought`（模型调用工具前的查证思路）、`TOOL search_knowledge/read_document_chunk/web_search/web_fetch`、`SKILL policy-analysis`（已完成深度思考）。工具完成的 `details` 示例：`web_search {kind,query,count,items:[{index,title,url,site,publishedAt,summary}]}`、`search_knowledge/read_document {kind,query,count,items:[{title,location,region,validityStatus,chunkId,snippet}]}`、`web_fetch {kind,url,title,charCount,truncated,preview}`；同一 step id 从 RUNNING 更新为 COMPLETED/FAILED |
 | `sources` | 最终证据列表（库内片段 + 网页来源，含发布日期、时效、原文摘录等） |
 | 默认事件 | 最终分析回答的流式文本 |
 | `metrics` | 运行指标与诊断：`runId`、`researchMs`、`generationMs`、`sourcesMs`、`modelFirstChunkMs`、`userFirstTextMs`、`firstTextAtMs`、`lastTextAtMs`、`tailMs`、`failureReason`；diagnostics 含 `agentRounds`、`agentLlmCalls`、`agentToolCalls`、`agentFailedToolCalls`、`agentDuplicateCalls`、`agentDegraded`、`agentStopReason`、`agentGapCount`、`agentCoveredGaps`、`promptVersions` 等 |

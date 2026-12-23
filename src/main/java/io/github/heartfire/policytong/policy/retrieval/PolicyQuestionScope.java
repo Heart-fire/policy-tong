@@ -1,0 +1,62 @@
+package io.github.heartfire.policytong.policy.retrieval;
+
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+import org.springframework.ai.document.Document;
+
+/** 咨询事项的适用范围。缺少办理地时停在追问阶段。 */
+public record PolicyQuestionScope(boolean national, List<String> regions) {
+    private static final Pattern NATIONAL = Pattern.compile("全国|国家层面|国家统一|中央层面");
+    private static final Pattern REGION = Pattern.compile("[\\p{IsHan}]{2,15}(?:特别行政区|自治区|自治州|自治县|自治旗|地区|省|市|区|县|旗|盟)");
+    private static final Pattern SUFFIX = Pattern.compile("(?:特别行政区|自治区|自治州|自治县|自治旗|地区|[省市区县旗盟])$");
+
+    public PolicyQuestionScope {
+        regions = List.copyOf(regions);
+    }
+
+    public boolean unresolved() { return !national && regions.isEmpty(); }
+
+    public String singleRegion() {
+        return regions.size() == 1 ? regions.getFirst() : null;
+    }
+
+    static PolicyQuestionScope fromText(String question) {
+        var regions = PolicyRegionScope.regionsIn(question, Set.of());
+        int deepest = regions.stream().mapToInt(PolicyRegionScope::level).max().orElse(0);
+        return new PolicyQuestionScope(deepest == 0 && NATIONAL.matcher(question).find(),
+                regions.stream().filter(region -> PolicyRegionScope.level(region) == deepest).toList());
+    }
+
+    static boolean validRegion(String name) { return REGION.matcher(name).matches(); }
+
+    static boolean mentioned(String userText, String region) {
+        return userText.contains(SUFFIX.matcher(region).replaceFirst(""));
+    }
+
+    public boolean accepts(Document document, String question) {
+        if (unresolved()) return true;
+        var metadata = document.getMetadata();
+        String region = metadata.getOrDefault("region", "").toString();
+        String title = metadata.getOrDefault("title", "").toString();
+        String organs = metadata.getOrDefault("issuing_organs", "").toString();
+        String host = "";
+        try {
+            host = java.util.Objects.toString(java.net.URI.create(metadata.getOrDefault("source_url", "").toString()).getHost(), "")
+                    .toLowerCase(java.util.Locale.ROOT);
+        } catch (IllegalArgumentException ignored) { }
+        boolean beijingSource = host.equals("beijing.gov.cn") || host.endsWith(".beijing.gov.cn");
+        if (beijingSource && region.isBlank()) region = BeijingPolicySkill.REGION;
+        var coverage = new java.util.LinkedHashSet<>(PolicyRegionScope.regionsIn(question, Set.of()));
+        coverage.addAll(regions);
+        if (national) {
+            return !beijingSource && PolicyRegionScope.leadingRegions(region).isEmpty()
+                    && PolicyRegionScope.leadingRegions(title).isEmpty();
+        }
+        for (String target : regions) {
+            if (beijingSource && !BeijingPolicySkill.covers(target)) continue;
+            if (!PolicyRegionScope.isOtherRegion(target, region, title, organs, Set.of(), coverage)) return true;
+        }
+        return false;
+    }
+}

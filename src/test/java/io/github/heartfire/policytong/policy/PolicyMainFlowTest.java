@@ -99,10 +99,10 @@ class PolicyMainFlowTest {
                 Map.of("filename", "sample.md", "source_url", "https://rsj.beijing.gov.cn/sample"))));
         var model = new RecordingModel("材料需核对原文 [E1]");
         var memory = MessageWindowChatMemory.builder().build();
-        var rewriteModel = new RecordingModel("", "{\"standaloneQuestion\":\"REWRITE_QUERY_ONLY\",\"needsClarification\":false}");
+        var rewriteModel = new RecordingModel("", "{\"standaloneQuestion\":\"北京市 REWRITE_QUERY_ONLY\",\"needsClarification\":false}");
         var app = new PolicyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6),
                 quickRewriter(rewriteModel, 1500));
-        var flux = app.streamAnswer("原始办理问题", "test-chat", model);
+        var flux = app.streamAnswer("北京市原始办理问题", "test-chat", model);
         verifyNoInteractions(rewriter, store);
         var events = flux.collectList().block();
         assertNotNull(events);
@@ -113,10 +113,10 @@ class PolicyMainFlowTest {
         assertTrue(model.prompt.get().getInstructions().stream().anyMatch(m -> m.getText().contains("证据正文")));
         assertTrue(model.prompt.get().getInstructions().stream().anyMatch(m -> m.getText().contains(
                 "本次请求日期：" + java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")))));
-        assertTrue(memory.get("test-chat").stream().anyMatch(m -> m.getText().equals("原始办理问题")));
+        assertTrue(memory.get("test-chat").stream().anyMatch(m -> m.getText().equals("北京市原始办理问题")));
         assertFalse(memory.get("test-chat").stream().anyMatch(m -> m.getText().contains("REWRITE_QUERY_ONLY")));
         verifyNoInteractions(rewriter);
-        verify(store).similaritySearch(argThat((SearchRequest request) -> "REWRITE_QUERY_ONLY".equals(request.getQuery())));
+        verify(store).similaritySearch(argThat((SearchRequest request) -> "北京市 REWRITE_QUERY_ONLY".equals(request.getQuery())));
         var options = (com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions) rewriteModel.planningPrompts.getFirst().getOptions();
         assertEquals(REWRITE_MODEL, options.getModel());
         assertTrue(options.getMultiModel());
@@ -130,7 +130,7 @@ class PolicyMainFlowTest {
         var model = new RecordingModel("should never run");
         var app = policyApp(model, MessageWindowChatMemory.builder().build(),
                 new PolicyEvidenceService(store, rewriter, 5, 0.6));
-        var result = app.streamAnswer("question", "empty-chat", model).collectList().block();
+        var result = app.streamAnswer("北京市办理要求", "empty-chat", model).collectList().block();
         assertEquals(0, model.calls.get());
         assertTrue(result.getLast().data().toString().contains("未找到足够依据"));
     }
@@ -185,7 +185,8 @@ class PolicyMainFlowTest {
         memory.add("follow-up", List.of(new UserMessage("海淀区灵活就业补贴，我是女性，能申请吗？"),
                 new AssistantMessage("请补充年龄 [E1]。")));
         var model = new RecordingModel("还需要补充户籍情况 [E1]");
-        var rewriteModel = new RecordingModel("", "{\"standaloneQuestion\":\"" + standalone + "\",\"needsClarification\":false}");
+        var rewriteModel = new RecordingModel("", "{\"standaloneQuestion\":\"" + standalone
+                + "\",\"needsClarification\":false,\"regions\":[\"海淀区\"]}");
         var app = new PolicyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6),
                 quickRewriter(rewriteModel, 1500));
         var events = app.streamAnswer("我37岁", "follow-up", model).collectList().block();
@@ -243,7 +244,7 @@ class PolicyMainFlowTest {
         var policy = rewriter.rewrite("你好，社保补贴需要什么材料？", List.of());
         assertFalse(policy.smallTalk());
         assertEquals("你好，社保补贴需要什么材料？", policy.query());
-        assertEquals("ok", policy.status());
+        assertEquals("clarification", policy.status());
         var mixed = rewriter.rewrite("你好，灵活就业社保补贴的申请条件有哪些？", List.of());
         assertFalse(mixed.smallTalk());
         assertEquals("你好，灵活就业社保补贴的申请条件有哪些？", mixed.query());
@@ -372,13 +373,13 @@ class PolicyMainFlowTest {
                 "tool:search_knowledge|{\"query\":\"分析北京补贴条件\"}");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
-        var events = app.streamAnalysis("分析北京补贴条件", "analysis-chat", model, memory).collectList().block();
+        var events = app.streamAnalysis("北京市补贴条件是什么？", "analysis-chat", model, memory).collectList().block();
         assertNotNull(events);
         assertEquals("step", events.getFirst().event());
         assertEquals("sources", events.get(events.size() - 2).event());
         assertEquals("结论：需准备身份证和户口本 [E1]", events.getLast().data());
         var system = model.prompt.get().getInstructions().stream().map(m -> m.getText()).reduce("", String::concat);
-        assertTrue(system.contains("深度分析"));
+        assertTrue(system.contains("政策分析助手"));
         assertTrue(system.contains("海淀区补贴办法第五条"));
         assertFalse(system.contains("webSearchAdvanced"));
         assertFalse(system.contains("readOfficialPage"));
@@ -450,7 +451,7 @@ class PolicyMainFlowTest {
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
 
-        var events = app.streamAnalysis("办理依据", "research-empty", model, memory).collectList().block();
+        var events = app.streamAnalysis("北京市办理依据", "research-empty", model, memory).collectList().block();
         assertEquals(0, model.streamed.get());
         assertTrue(events.getLast().data().toString().contains("未找到足够依据"));
         // 连续两轮没有任何新增证据后停止查证，不再跑满 6 轮。
@@ -468,7 +469,7 @@ class PolicyMainFlowTest {
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
 
-        var events = app.streamAnalysis("办理依据", "research-repeat", model, memory).collectList().block();
+        var events = app.streamAnalysis("北京市办理依据", "research-repeat", model, memory).collectList().block();
         var failedStep = events.stream().filter(event -> "step".equals(event.event()))
                 .map(event -> (Map<?, ?>) event.data())
                 .filter(step -> "FAILED".equals(step.get("status"))).findFirst().orElseThrow();
@@ -496,7 +497,7 @@ class PolicyMainFlowTest {
         var app = new PolicyApp(hanging, memory, service, quick, PolicyResearchService.local(service), 80, 60);
 
         var error = assertThrows(PolicyApp.GenerationTimeoutException.class,
-                () -> app.streamAnswer("需要什么材料？", "timeout-first", hanging).collectList().block());
+                () -> app.streamAnswer("北京市需要什么材料？", "timeout-first", hanging).collectList().block());
         assertEquals("FIRST_CHUNK_TIMEOUT", error.reason());
         assertEquals(2, subscriptions.get(), "尚未输出正文时应复用证据重试一次");
     }
@@ -525,7 +526,7 @@ class PolicyMainFlowTest {
                 PolicyResearchService.local(service), 300, 60);
         var emitted = new StringBuilder();
         var error = assertThrows(PolicyApp.GenerationTimeoutException.class,
-                () -> app.streamAnswer("需要什么材料？", "timeout-idle", stallsAfterFirstSentence)
+                () -> app.streamAnswer("北京市需要什么材料？", "timeout-idle", stallsAfterFirstSentence)
                         .doOnNext(event -> {
                             if (event.event() == null && event.data() != null) emitted.append(event.data());
                         }).collectList().block());
@@ -569,7 +570,7 @@ class PolicyMainFlowTest {
         var model = new RecordingModel("尚未施行 [E1]");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
-        var events = app.streamAnswer("这个规定现在生效了吗？", "effect-chat", model).collectList().block();
+        var events = app.streamAnswer("北京市烟草制品零售点规定生效了吗？", "effect-chat", model).collectList().block();
         assertNotNull(events);
         var sources = (List<?>) events.getFirst().data();
         var first = (Map<?, ?>) sources.getFirst();
@@ -592,7 +593,7 @@ class PolicyMainFlowTest {
         var model = new RecordingModel("自基准日已施行 [E1]");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
-        var events = app.streamAnswer("这个规定现在生效了吗？", "asof-chat", model, memory, null,
+        var events = app.streamAnswer("北京市烟草制品零售点规定生效了吗？", "asof-chat", model, memory, null,
                 java.time.LocalDate.of(2026, 12, 28)).collectList().block();
         assertNotNull(events);
         var first = (Map<?, ?>) ((List<?>) events.getFirst().data()).getFirst();
@@ -613,7 +614,7 @@ class PolicyMainFlowTest {
         var model = new RecordingModel("如果您属于原政策享受期未满的人员，则该办法规定这类人员按原政策享受至期满[E1]。");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
-        var events = app.streamAnswer("旧办法过渡怎么规定？", "cite-chat", model).collectList().block();
+        var events = app.streamAnswer("北京市旧办法过渡怎么规定？", "cite-chat", model).collectList().block();
         assertNotNull(events);
         String answer = events.stream().filter(e -> e.event() == null).map(e -> e.data().toString()).reduce("", String::concat);
         assertTrue(answer.endsWith("享受至期满[E2]。"), answer);
@@ -631,23 +632,19 @@ class PolicyMainFlowTest {
         var app = policyApp(model, memory,
                 new PolicyEvidenceService(store, rewriter, 5, 0.6));
 
-        app.streamAnswer("我能不能申请？", "eligibility-qa", model).blockLast();
+        app.streamAnswer("我能不能申请北京市住房补贴？", "eligibility-qa", model).blockLast();
         String qaSystem = model.prompt.get().getInstructions().stream()
                 .map(message -> message.getText()).reduce("", String::concat);
-        assertTrue(qaSystem.contains("资格初核与材料清单"));
         assertTrue(qaSystem.contains("初步符合"));
-        assertTrue(qaSystem.contains("逐项核对条件"));
+        assertTrue(qaSystem.contains("逐项对照"));
 
         var researchModel = new RecordingModel("初步符合 [E1]",
                 "tool:search_knowledge|{\"query\":\"我能不能申请\"}");
-        app.streamAnalysis("我能不能申请？", "eligibility-research", researchModel, memory).blockLast();
+        app.streamAnalysis("我能不能申请北京市住房补贴？", "eligibility-research", researchModel, memory).blockLast();
         String researchSystem = researchModel.prompt.get().getInstructions().stream()
                 .map(message -> message.getText()).reduce("", String::concat);
-        assertTrue(researchSystem.contains("资格与材料类问题按“初核”结构输出"));
-        assertTrue(researchSystem.contains("材料清单"));
-        assertTrue(researchSystem.contains("一律标为“无法判断/待确认”"));
-        assertTrue(researchSystem.contains("不得把不同层级或不同适用对象的条款合并成一条通用结论"));
-        assertTrue(researchSystem.contains("目标区县专项文件缺口"));
-        assertTrue(researchSystem.contains("本次未检索到XX区/县专项政策文件"));
+        assertTrue(researchSystem.contains("必要信息缺失时说明暂不能判断"));
+        assertTrue(researchSystem.contains("按原文列名称、要求和条件性材料"));
+        assertTrue(researchSystem.contains("准确标注已查到的市级或上级政策口径"));
     }
 }

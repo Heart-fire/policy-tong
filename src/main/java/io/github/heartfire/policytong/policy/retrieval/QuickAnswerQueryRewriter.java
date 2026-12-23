@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
 
 /** 只消解快答问题的上下文，检索范围与基准日仍由服务端决定。 */
 @Component
-public final class QuickAnswerQueryRewriter {
+public final class QuickAnswerQueryRewriter implements AutoCloseable {
     public static final String PROMPT_ID = "system/quick-answer-rewrite";
     private static final Pattern DEPENDENT = Pattern.compile(
             "^(?:那(?:么|个|项|份|条|里|边|[要有还可需怎如申办])|那.{0,12}呢[？?。！!]*$|"
@@ -44,34 +44,29 @@ public final class QuickAnswerQueryRewriter {
     private final ChatModelRegistry models;
     private final String modelId;
     private final long timeoutMs;
-    private final java.util.function.Supplier<java.util.Set<String>> knownRegions;
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(8, 8, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(8), Thread.ofPlatform().daemon().name("quick-answer-rewrite-", 1).factory());
 
     public QuickAnswerQueryRewriter(ChatModelRegistry models,
                                     @Value("${policy.quick-answer.rewrite-model:qwen3.7-flash}") String modelId,
-                                    @Value("${policy.quick-answer.rewrite-timeout-ms:2000}") long timeoutMs) {
-        this(models, modelId, timeoutMs, null);
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
-    public QuickAnswerQueryRewriter(ChatModelRegistry models,
-                                    @Value("${policy.quick-answer.rewrite-model:qwen3.7-flash}") String modelId,
-                                    @Value("${policy.quick-answer.rewrite-timeout-ms:2000}") long timeoutMs,
-                                    PolicyRegionCatalog regionCatalog) {
+                                    @Value("${policy.quick-answer.rewrite-timeout-ms:4000}") long timeoutMs) {
         this.models = models;
         this.modelId = modelId;
         if (timeoutMs < 1) throw new IllegalArgumentException("快答改写超时必须大于零");
         this.timeoutMs = timeoutMs;
-        this.knownRegions = regionCatalog == null ? java.util.Set::of : regionCatalog::regions;
         workers.allowCoreThreadTimeOut(true);
     }
 
     public record Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId,
-                         boolean smallTalk) {
+                         boolean smallTalk, PolicyQuestionScope scope, String clarification, String publicSearchQuery) {
         public Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId) {
             this(query, needsClarification, elapsedMs, status, modelId, false);
         }
+        public Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId, boolean smallTalk) {
+            this(query, needsClarification, elapsedMs, status, modelId, smallTalk,
+                    PolicyQuestionScope.fromText(query), "", query);
+        }
+        public boolean mustClarify() { return needsClarification || scope.unresolved(); }
     }
 
     public Result rewrite(String question, List<Message> history) {
@@ -125,20 +120,82 @@ public final class QuickAnswerQueryRewriter {
                     && !output.path("needsClarification").booleanValue()
                     && output.path("standaloneQuestion").isTextual()
                     && acceptableSmallTalk(question)) {
-                return new Result(question.strip(), false, (System.nanoTime() - started) / 1_000_000, "small_talk", modelId, true);
+                return new Result(question.strip(), false, (System.nanoTime() - started) / 1_000_000,
+                        "small_talk", modelId, true, new PolicyQuestionScope(false, List.of()), "", "");
             }
             return fallback(question, started, "invalid_output");
         }
         if (!output.path("needsClarification").isBoolean()
                 || !output.path("standaloneQuestion").isTextual()) return fallback(question, started, "invalid_output");
-        if (output.path("needsClarification").booleanValue()) return result("", true, started, "clarification");
+        boolean needsClarification = output.path("needsClarification").booleanValue();
         String query = output.path("standaloneQuestion").textValue().strip();
-        if (query.isBlank() || query.length() > Math.max(question.length(), 1500)
-                || !PolicyRegionScope.preservesExplicitRegion(question, query, knownRegions.get())) {
+        if ((!needsClarification && query.isBlank()) || query.length() > Math.max(question.length(), 1500)) {
             return fallback(question, started, "invalid_output");
         }
-        if (dependsOnHistory(query)) return fallback(question, started, "invalid_output");
-        return result(query, false, started, "ok");
+        if (!needsClarification && dependsOnHistory(query)) return fallback(question, started, "invalid_output");
+        var scope = resolveScope(question, history, query, output);
+        if (!scope.unresolved() && scope.regions().stream().anyMatch(region -> !PolicyQuestionScope.mentioned(query, region))) {
+            return fallback(question, started, "invalid_output");
+        }
+        String publicQuery = output.path("publicSearchQuery").asText("").strip();
+        if (publicQuery.length() > 300 || scope.regions().stream().anyMatch(region ->
+                !PolicyQuestionScope.mentioned(output.path("publicSearchQuery").asText(""), region))) publicQuery = "";
+        return new Result(query, needsClarification, (System.nanoTime() - started) / 1_000_000,
+                needsClarification || scope.unresolved() ? "clarification" : "ok", modelId, false, scope,
+                clarification(output.path("clarification"), scope.unresolved()), publicQuery.isEmpty() ? query : publicQuery);
+    }
+
+    private static PolicyQuestionScope resolveScope(String question, List<Message> history, String query, JsonNode output) {
+        var explicit = PolicyQuestionScope.fromText(question);
+        if (explicit.national()) return explicit;
+        String previous = history.stream().filter(message -> message instanceof UserMessage)
+                .map(Message::getText).reduce("", (left, right) -> left + "\n" + right);
+        var regions = new java.util.LinkedHashSet<String>();
+        for (var node : output.path("regions")) {
+            String candidate = node.asText("").strip();
+            if (PolicyQuestionScope.validRegion(candidate) && PolicyQuestionScope.mentioned(query, candidate)
+                    && (PolicyQuestionScope.mentioned(question, candidate)
+                    || PolicyQuestionScope.mentioned(previous, candidate))) {
+                regions.add(candidate);
+            }
+            if (regions.size() >= 8) break;
+        }
+        // 当前轮明确给出的地区优先，防止改写把已更正的地域换回历史地区。
+        if (!explicit.regions().isEmpty() && regions.stream().noneMatch(region -> PolicyQuestionScope.mentioned(question, region))) {
+            return explicit;
+        }
+        if (!regions.isEmpty()) return new PolicyQuestionScope(false, List.copyOf(regions));
+        if (!explicit.regions().isEmpty()) return explicit;
+        if ("NATIONAL".equals(output.path("policyScope").asText()) && explicit.unresolved()) {
+            return new PolicyQuestionScope(true, List.of());
+        }
+        return explicit;
+    }
+
+    private static String clarification(JsonNode fields, boolean missingRegion) {
+        var rows = new StringBuilder();
+        if (missingRegion) rows.append("| 办理地 | 想在哪个城市办？已确定区县也可以一起写，没定就写「区县未定」。 |\n");
+        int extra = 0;
+        for (JsonNode field : fields) {
+            String label = cell(field.path("label").asText(""), 35);
+            if (label.isEmpty() || label.matches(".*(?:城市|区县|办理地|所在地区|经营地区|哪个省).*")) continue;
+            var examples = new java.util.ArrayList<String>();
+            for (var option : field.path("options")) {
+                String text = cell(option.asText(""), 35);
+                if (!text.isEmpty()) examples.add(text);
+                if (examples.size() == 4) break;
+            }
+            if (examples.isEmpty()) continue;
+            rows.append("| ").append(label).append(" | ").append(String.join(" / ", examples)).append(" |\n");
+            if (++extra == 2) break;
+        }
+        return rows.isEmpty() ? "" : "请补充下面的信息，我就能接着查。按选项回复，也可以用自己的话说。\n\n"
+                + "| 想确认什么 | 你可以这样回答 |\n| --- | --- |\n" + rows;
+    }
+
+    private static String cell(String text, int limit) {
+        String plain = text.replaceAll("[\\p{Cntrl}|<>\\[\\]`]", " ").strip();
+        return plain.length() > limit ? "" : plain;
     }
 
     static boolean dependsOnHistory(String question) {
@@ -159,6 +216,7 @@ public final class QuickAnswerQueryRewriter {
         return new Result(query, needsClarification, (System.nanoTime() - started) / 1_000_000, status, modelId);
     }
 
+    @Override
     @PreDestroy
-    void close() { workers.shutdownNow(); }
+    public void close() { workers.shutdownNow(); }
 }

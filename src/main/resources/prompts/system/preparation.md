@@ -1,5 +1,5 @@
 ---
-name: beijing-preparation
+name: policy-preparation
 description: 根据申请人条件和已有政策证据生成个人办事准备清单，缺少信息时追问，交由用户核对后保存。
 ---
 

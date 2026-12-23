@@ -66,13 +66,13 @@ class DeepSeekWebToolsTest {
             var firstItem = (java.util.Map<?, ?>) detailItems.getFirst();
             assertEquals("社保补贴政策", firstItem.get("title"));
             assertEquals("2026-12-01", firstItem.get("publishedAt"));
-            assertTrue(result.output().contains("返回 3 条结果（按发布日期倒序"));
+            assertTrue(result.output().contains("已排除明确不适用地区"));
             assertTrue(result.output().contains("发布日期：2026-12-01"));
             assertTrue(result.output().contains("发布日期：2025-09-17"));
             assertTrue(result.output().contains("发布日期：未标注"));
             assertTrue(result.output().indexOf("- [W1] 社保补贴政策") < result.output().indexOf("- [W2] 旧政策解读"));
             assertTrue(result.output().indexOf("- [W2] 旧政策解读") < result.output().indexOf("- [W3] 未标注日期"));
-            assertTrue(searchBody.get().contains("\"ori_question\":\"北京社保补贴政策\""));
+            assertFalse(searchBody.get().contains("ori_question"));
 
             var fetch = new DeepSeekWebFetchTool(client, true);
             var fetched = fetch.execute(CONTEXT, json("{\"url\":\"https://example.com/post\"}"));

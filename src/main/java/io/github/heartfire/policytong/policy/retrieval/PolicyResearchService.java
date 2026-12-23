@@ -65,14 +65,35 @@ public class PolicyResearchService {
 
     public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
                                     ChatModel model, ChatOptions options, KbScope scope) {
+        return investigate(question, currentQuestion, asOf, model, options, scope, null, currentQuestion);
+    }
+
+    public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
+                                    ChatModel model, ChatOptions options, KbScope scope, PolicyQuestionScope policyScope,
+                                    String publicQuery) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
-        String requestedRegion = evidenceService.requestedRegion(currentQuestion);
+        String requestedRegion = policyScope == null ? evidenceService.requestedRegion(currentQuestion) : policyScope.singleRegion();
         LocalDate requestDate = asOf == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : asOf;
         String systemPrompt = PromptRegistry.render(AGENT_PROMPT, Map.of("asOf", requestDate.toString()));
-        var context = new ToolContext(scope, requestDate, currentQuestion, requestedRegion);
+        if (policyScope != null && BeijingPolicySkill.applies(policyScope, currentQuestion)) {
+            systemPrompt += "\n\n" + BeijingPolicySkill.guidance();
+        }
+        var context = new ToolContext(scope, requestDate, currentQuestion, requestedRegion, policyScope);
         var stopPolicy = new ResearchStopPolicy(currentQuestion, requestedRegion);
+        boolean localAllowed = policyScope == null || evidenceService.canSearch(scope, policyScope, currentQuestion);
+        var availableTools = localAllowed ? registry : new ToolRegistry(registry.all().stream()
+                .filter(tool -> !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
+        var sourcePlan = policyScope == null || availableTools.get("web_search") == null ? null
+                : new PolicyAgentEngine.SourcePlan(localAllowed && availableTools.get("search_knowledge") != null
+                        ? "search_knowledge" : "web_search",
+                        currentQuestion.substring(0, Math.min(currentQuestion.length(), 300)),
+                        publicQuery.substring(0, Math.min(publicQuery.length(), 300)), stopPolicy::hasApplicableEvidence);
+        if (availableTools.isEmpty()) {
+            return Flux.just(new Result(new PolicyEvidenceService.Bundle(question, requestDate, List.of(),
+                    Map.of("agentStopReason", "no_available_source"))));
+        }
         long startedNanos = System.nanoTime();
-        return engine.run(systemPrompt, question, List.<Message>of(), model, options, registry, context, stopPolicy)
+        return engine.run(systemPrompt, question, List.<Message>of(), model, options, availableTools, context, stopPolicy, sourcePlan)
                 .concatMap(event -> switch (event) {
                     case PolicyAgentEngine.ToolStart start -> Flux.just(new Trace(start.step()));
                     case PolicyAgentEngine.ToolEnd end -> Flux.just(new Trace(end.step()));
@@ -89,8 +110,10 @@ public class PolicyResearchService {
                         diagnostics.put("agentGapCount", stopPolicy.gapCount());
                         diagnostics.put("agentCoveredGaps", stopPolicy.coveredGaps(finished.documents()));
                         diagnostics.put("agentMs", (System.nanoTime() - startedNanos) / 1_000_000);
+                        diagnostics.put("researchSourceRoute", localAllowed ? "knowledge_or_web" : "web");
                         var bundle = evidenceService.assembleAgentEvidence(question, currentQuestion, requestDate,
-                                finished.documents(), evidenceService.searchLimit(), requestedRegion, diagnostics);
+                                finished.documents().stream().filter(context::accepts).toList(),
+                                evidenceService.searchLimit(), requestedRegion, diagnostics);
                         yield Flux.just(new Result(bundle));
                     }
                 });

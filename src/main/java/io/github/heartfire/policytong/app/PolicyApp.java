@@ -4,6 +4,7 @@ import io.github.heartfire.policytong.policy.agent.AgentStep;
 import io.github.heartfire.policytong.policy.chat.QuickAnswerHistory;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.retrieval.CitationCorrector;
+import io.github.heartfire.policytong.policy.retrieval.BeijingPolicySkill;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import io.github.heartfire.policytong.policy.retrieval.PolicyResearchService;
 import io.github.heartfire.policytong.policy.retrieval.QuickAnswerQueryRewriter;
@@ -132,24 +133,22 @@ public class PolicyApp {
             if (rewrite.smallTalk()) {
                 output = smallTalkAnswer(question, model, options, history);
                 promptId = SMALL_TALK_PROMPT;
-            } else if (rewrite.needsClarification()) {
+            } else if (rewrite.mustClarify()) {
+                diagnostics.put("policySourceRoute", "clarification");
+                output = clarification(rewrite);
+            } else if (!evidenceService.canSearch(scope, rewrite.scope(), rewrite.query())) {
+                diagnostics.put("policySourceRoute", "outside_coverage");
                 output = Flux.just(new StreamEvent("sources", List.of()), new StreamEvent(null,
-                        "请补充你想查询的具体政策或办理事项。如果是在追问上一条，请说一下涉及的政策名称或地区。"));
+                        "当前知识库没有覆盖你要查的地区或适用范围。可以切换到深度思考，查找相关官方资料。"));
             } else {
                 var bundle = evidenceService.retrieveQuickAnswer(question, rewrite, asOf == null ? todayDate() : asOf, scope);
                 diagnostics.putAll(bundle.diagnostics());
-                output = answerWithEvidence(question, conversationId, model, memory, options, QA_PROMPT, bundle,
-                        history, rewrite.query(), diagnostics);
+                output = answerWithEvidence(question, model, options, QA_PROMPT, bundle,
+                        history, rewrite, diagnostics);
             }
             diagnostics.put("historyRounds", history.size() / 2);
             if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(diagnostics, promptId));
-            var answer = new StringBuilder();
-            return output.doOnNext(event -> {
-                if (event.event() == null && event.data() != null) answer.append(event.data());
-            }).doOnComplete(() -> {
-                if (!answer.isEmpty()) memory.add(conversationId, List.of(
-                        new UserMessage(question), new AssistantMessage(answer.toString())));
-            });
+            return rememberTurn(output, memory, conversationId, question);
         });
     }
 
@@ -226,24 +225,18 @@ public class PolicyApp {
                     diagnostics.put("historyRounds", window.size() / 2);
                     diagnosticsListener.accept(withPromptVersions(diagnostics, SMALL_TALK_PROMPT));
                 }
-                var answer = new StringBuilder();
-                return smallTalkAnswer(question, model, options, window)
-                        .doOnNext(event -> {
-                            if (event.event() == null && event.data() != null) answer.append(event.data());
-                        })
-                        .doOnComplete(() -> {
-                            if (!answer.isEmpty()) memory.add(conversationId, List.of(
-                                    new UserMessage(question), new AssistantMessage(answer.toString())));
-                        });
+                return rememberTurn(smallTalkAnswer(question, model, options, window), memory, conversationId, question);
             }
-            var history = memory.get(conversationId).stream()
-                    .filter(message -> message instanceof org.springframework.ai.chat.messages.UserMessage)
-                    .map(org.springframework.ai.chat.messages.Message::getText).toList();
-            String retrievalInput = question;
-            if (!history.isEmpty()) {
-                String previous = String.join("\n", history.subList(Math.max(0, history.size() - 3), history.size()));
-                previous = previous.substring(Math.max(0, previous.length() - 4000));
-                retrievalInput = "本轮问题：" + question + "\n此前用户补充（仅用于理解本轮问题）：\n" + previous;
+            if (rewrite.mustClarify()) {
+                if (diagnosticsListener != null) {
+                    var diagnostics = new LinkedHashMap<String, Object>();
+                    diagnostics.put("rewriteMs", rewrite.elapsedMs());
+                    diagnostics.put("rewriteStatus", rewrite.status());
+                    diagnostics.put("rewriteModel", rewrite.modelId());
+                    diagnostics.put("policySourceRoute", "clarification");
+                    diagnosticsListener.accept(withPromptVersions(diagnostics, RESEARCH_PROMPT));
+                }
+                return rememberTurn(clarification(rewrite), memory, conversationId, question);
             }
             LocalDate requestDate = asOf == null ? todayDate() : asOf;
             long researchStarted = System.nanoTime();
@@ -256,7 +249,8 @@ public class PolicyApp {
             AgentStep rewriteStep = AgentStep.completed(0, AgentStep.SKILL, "query-rewrite", "需求梳理",
                     question, rewriteSummary, rewrite.elapsedMs());
             Flux<StreamEvent> rewriteEvent = Flux.just(new StreamEvent("step", rewriteStep.toMap()));
-            return rewriteEvent.concatWith(researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
+            var output = rewriteEvent.concatWith(researchService.investigate(rewrite.query(), rewrite.query(), requestDate,
+                            model, options, scope, rewrite.scope(), rewrite.publicSearchQuery())
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
                         case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
@@ -269,17 +263,36 @@ public class PolicyApp {
                             diagnostics.put("historyRounds", window.size() / 2);
                             var shared = withPromptVersions(diagnostics, RESEARCH_PROMPT);
                             if (diagnosticsListener != null) diagnosticsListener.accept(shared);
-                            yield answerWithEvidence(question, conversationId, model, memory, options, RESEARCH_PROMPT,
-                                    result.bundle(), List.of(), question, shared);
+                            yield answerWithEvidence(question, model, options, RESEARCH_PROMPT,
+                                    result.bundle(), window, rewrite, shared);
                         }
                     }));
+            return rememberTurn(output, memory, conversationId, question);
         });
     }
 
-    private Flux<StreamEvent> answerWithEvidence(String question, String conversationId, ChatModel model,
-                                                 ChatMemory memory, ChatOptions options, String promptId,
+    private static Flux<StreamEvent> clarification(QuickAnswerQueryRewriter.Result rewrite) {
+        String text = rewrite.clarification();
+        if (text.isBlank()) {
+            text = rewrite.scope().unresolved()
+                    ? "请补充你想在哪个城市办理。知道区县也可以一起告诉我，没定区县就说「还没定」。如果只想了解全国统一规定，也可以直接告诉我。"
+                    : "你想查哪项政策或办什么事？用自己的话说一下就行。";
+        }
+        return Flux.just(new StreamEvent("sources", List.of()), new StreamEvent(null, text));
+    }
+
+    private static Flux<StreamEvent> rememberTurn(Flux<StreamEvent> output, ChatMemory memory, String id, String question) {
+        var answer = new StringBuilder();
+        return output.doOnNext(event -> {
+            if (event.event() == null && event.data() != null) answer.append(event.data());
+        }).doOnComplete(() -> {
+            if (!answer.isEmpty()) memory.add(id, List.of(new UserMessage(question), new AssistantMessage(answer.toString())));
+        });
+    }
+
+    private Flux<StreamEvent> answerWithEvidence(String question, ChatModel model, ChatOptions options, String promptId,
                                                  PolicyEvidenceService.Bundle bundle, List<Message> history,
-                                                 String standaloneQuestion, Map<String, Object> diagnostics) {
+                                                 QuickAnswerQueryRewriter.Result rewrite, Map<String, Object> diagnostics) {
         var sources = bundle.evidence().stream().map(item -> {
             var source = new java.util.LinkedHashMap<String, Object>();
             source.put("id", item.id()); source.put("documentId", item.documentId());
@@ -305,21 +318,22 @@ public class PolicyApp {
             return source;
         }).toList();
         Flux<StreamEvent> sourceEvent = Flux.just(new StreamEvent("sources", sources));
+        boolean research = RESEARCH_PROMPT.equals(promptId);
         if (bundle.evidence().isEmpty()) {
             return sourceEvent.concatWithValues(new StreamEvent(null,
-                    "当前资料未找到足够依据，暂不能给出确定的政策条件或材料清单。请补充具体事项、地区和办理时间，或核对官方办事指南。"));
+                    research ? "本次查证未找到足够依据，暂不能确认当地的具体办理要求。可以在当地政府或政务服务网站核对该事项。"
+                            : "当前知识库未找到足够依据。可以切换到深度思考，查找相关官方资料。"));
         }
-        boolean research = RESEARCH_PROMPT.equals(promptId);
         Flux<StreamEvent> stepEvents;
         if (research) {
             // 深度思考路径步骤由研究阶段实时下发；回答前补充最终分析技能步骤。
-            AgentStep analysisSkill = AgentStep.completed(100, AgentStep.SKILL, "beijing-policy-analysis",
+            AgentStep analysisSkill = AgentStep.completed(100, AgentStep.SKILL, "policy-analysis",
                     "调用技能：政策深度分析", "基于已核对证据生成回答",
                     "按政策分析技能整理条件、材料与风险并标注引用", 0L);
             stepEvents = Flux.just(new StreamEvent("step", analysisSkill.toMap()));
         } else {
             Map<String, Object> bundleDiagnostics = bundle.diagnostics();
-            AgentStep answerSkill = AgentStep.completed(1, AgentStep.SKILL, "beijing-policy-answer",
+            AgentStep answerSkill = AgentStep.completed(1, AgentStep.SKILL, "policy-answer",
                     "调用技能：政策快速回答", "快速回答模式", "固定检索链路，不调用模型自主工具", 0L);
             AgentStep retrieval = AgentStep.completed(2, AgentStep.RETRIEVAL, "knowledge_hybrid_search",
                     "调用工具：知识库混合检索（固定链路）", String.valueOf(bundleDiagnostics.getOrDefault("rewrittenQuery", "")),
@@ -333,20 +347,16 @@ public class PolicyApp {
                         "unknownLabel", io.github.heartfire.policytong.policy.retrieval.PolicyEffectiveness.Status.UNKNOWN.label())),
                 "answerFormatRule", PromptRegistry.text("rules/answer-format"),
                 "evidence", bundle.context()));
-        ChatClient.ChatClientRequestSpec spec;
-        if (research) {
-            spec = client(model, memory, system).prompt().system(system).user(question)
-                    .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId));
-            if (options != null) spec.options(options);
-        } else {
-            var messages = new ArrayList<Message>();
-            messages.add(new SystemMessage(system));
-            messages.addAll(history);
-            String current = question.equals(standaloneQuestion) ? question
-                    : "本轮原话：" + question + "\n消解上下文后的问题：" + standaloneQuestion;
-            messages.add(new UserMessage(current));
-            spec = ChatClient.create(model).prompt(new Prompt(messages, options));
+        if (BeijingPolicySkill.applies(rewrite.scope(), rewrite.query())) {
+            system += "\n\n" + BeijingPolicySkill.guidance();
         }
+        var messages = new ArrayList<Message>();
+        messages.add(new SystemMessage(system));
+        messages.addAll(history);
+        String current = question.equals(rewrite.query()) ? question
+                : "本轮原话：" + question + "\n消解上下文后的问题：" + rewrite.query();
+        messages.add(new UserMessage(current));
+        var spec = ChatClient.create(model).prompt(new Prompt(messages, options));
         Flux<StreamEvent> output = research ? stepEvents.concatWith(sourceEvent) : sourceEvent.concatWith(stepEvents);
         Supplier<Flux<String>> contentFactory = () -> spec.stream().content();
         return output.concatWith(streamGenerated(contentFactory, bundle.evidence(), diagnostics));
@@ -436,9 +446,8 @@ public class PolicyApp {
             ids.add("dynamic/evidence");
             if (RESEARCH_PROMPT.equals(promptId)) {
                 ids.add(PolicyResearchService.AGENT_PROMPT);
-                ids.add("system/research-plan");
             }
-            if (QA_PROMPT.equals(promptId)) ids.add(QuickAnswerQueryRewriter.PROMPT_ID);
+            ids.add(QuickAnswerQueryRewriter.PROMPT_ID);
             ids.add("rules/citation");
             ids.add("rules/effectiveness");
             ids.add("rules/answer-format");

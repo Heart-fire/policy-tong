@@ -29,6 +29,17 @@ public class PolicyEvidenceService {
     private final int topK;
     private final double threshold;
     private final java.util.function.Supplier<Set<String>> knownRegions;
+    @Value("${policy.retrieval.default-kb-regions:北京市}")
+    private List<String> defaultKbRegions = List.of();
+
+    /** 默认库覆盖配置与咨询所在地独立；其他授权库仍按既有范围检索。 */
+    public boolean canSearch(KbScope kb, PolicyQuestionScope questionScope, String question) {
+        if (!KbScope.defaultPolicy().equals(kb) || defaultKbRegions.isEmpty()) return true;
+        if (questionScope.national()) return defaultKbRegions.contains("全国");
+        return !questionScope.unresolved() && questionScope.regions().stream().allMatch(region ->
+                defaultKbRegions.contains(region) || (defaultKbRegions.contains(BeijingPolicySkill.REGION)
+                        && BeijingPolicySkill.applies(questionScope, question)));
+    }
 
     public record Evidence(String id, String documentId, String title, String sourceUrl, String location, String text,
                            String chunkId, String versionId, String captureId, String rawSha256, String profileId,
@@ -192,9 +203,10 @@ public class PolicyEvidenceService {
         diagnostics.put("rewriteTimedOut", "timeout".equals(rewrite.status()));
         diagnostics.put("rewriteStatus", rewrite.status());
         diagnostics.put("rewriteModel", rewrite.modelId());
+        var documents = detailed.documents().stream()
+                .filter(document -> rewrite.scope().accepts(document, query)).toList();
         return finishRetrieval(originalQuestion, query, limit, asOf,
-                PolicyRegionScope.singleRequestedRegion(query, knownRegions.get()),
-                scope, new SearchResult(query, detailed.documents(), diagnostics), started);
+                rewrite.scope().singleRegion(), scope, new SearchResult(query, documents, diagnostics), started);
     }
 
     private Bundle finishRetrieval(String originalQuestion, String evidenceQuestion, int limit, LocalDate asOf, String requestedDistrict,
