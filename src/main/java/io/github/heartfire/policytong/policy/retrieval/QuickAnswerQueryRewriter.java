@@ -15,8 +15,11 @@ import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -31,6 +34,9 @@ import java.util.regex.Pattern;
 @Component
 public final class QuickAnswerQueryRewriter implements AutoCloseable {
     public static final String PROMPT_ID = "system/quick-answer-rewrite";
+    /** 改写器可输出的意图标签白名单，用于 Skill 触发，不允许自由文本写入。 */
+    public static final Set<String> ALLOWED_INTENTS = Set.of(
+            "eligibility", "materials", "effectiveness", "comparison", "document_detail", "procedure");
     private static final Pattern DEPENDENT = Pattern.compile(
             "^(?:那(?:么|个|项|份|条|里|边|[要有还可需怎如申办])|那.{0,12}呢[？?。！!]*$|"
                     + "这(?:个|项|份|条|些|里|边)|它|(?:刚才|前面|上面|上一轮|上次)|"
@@ -58,13 +64,21 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
     }
 
     public record Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId,
-                         boolean smallTalk, PolicyQuestionScope scope, String clarification, String publicSearchQuery) {
+                         boolean smallTalk, PolicyQuestionScope scope, String clarification, String publicSearchQuery,
+                         Set<String> intents) {
+        public Result {
+            intents = intents == null ? Set.of() : Set.copyOf(intents);
+        }
         public Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId) {
             this(query, needsClarification, elapsedMs, status, modelId, false);
         }
         public Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId, boolean smallTalk) {
             this(query, needsClarification, elapsedMs, status, modelId, smallTalk,
-                    PolicyQuestionScope.fromText(query), "", query);
+                    PolicyQuestionScope.fromText(query), "", query, Set.of());
+        }
+        public Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId,
+                      boolean smallTalk, PolicyQuestionScope scope, String clarification, String publicSearchQuery) {
+            this(query, needsClarification, elapsedMs, status, modelId, smallTalk, scope, clarification, publicSearchQuery, Set.of());
         }
         public boolean mustClarify() { return needsClarification || scope.unresolved(); }
     }
@@ -121,7 +135,7 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
                     && output.path("standaloneQuestion").isTextual()
                     && acceptableSmallTalk(question)) {
                 return new Result(question.strip(), false, (System.nanoTime() - started) / 1_000_000,
-                        "small_talk", modelId, true, new PolicyQuestionScope(false, List.of()), "", "");
+                        "small_talk", modelId, true, new PolicyQuestionScope(false, List.of()), "", "", Set.of());
             }
             return fallback(question, started, "invalid_output");
         }
@@ -142,7 +156,21 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
                 !PolicyQuestionScope.mentioned(output.path("publicSearchQuery").asText(""), region))) publicQuery = "";
         return new Result(query, needsClarification, (System.nanoTime() - started) / 1_000_000,
                 needsClarification || scope.unresolved() ? "clarification" : "ok", modelId, false, scope,
-                clarification(output.path("clarification"), scope.unresolved()), publicQuery.isEmpty() ? query : publicQuery);
+                clarification(output.path("clarification"), scope.unresolved()), publicQuery.isEmpty() ? query : publicQuery,
+                parseIntents(output));
+    }
+
+    private static Set<String> parseIntents(JsonNode output) {
+        JsonNode node = output.path("intents");
+        if (!node.isArray()) return Set.of();
+        Set<String> intents = new LinkedHashSet<>();
+        for (JsonNode item : node) {
+            if (!item.isTextual()) continue;
+            String value = item.asText("").strip().toLowerCase(Locale.ROOT);
+            if (ALLOWED_INTENTS.contains(value)) intents.add(value);
+            if (intents.size() >= ALLOWED_INTENTS.size()) break;
+        }
+        return Set.copyOf(intents);
     }
 
     private static PolicyQuestionScope resolveScope(String question, List<Message> history, String query, JsonNode output) {

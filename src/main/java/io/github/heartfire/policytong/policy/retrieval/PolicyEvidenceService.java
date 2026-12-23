@@ -1,6 +1,9 @@
 package io.github.heartfire.policytong.policy.retrieval;
 
 import io.github.heartfire.policytong.policy.kb.KbScope;
+import io.github.heartfire.policytong.policy.skill.SkillMatchContext;
+import io.github.heartfire.policytong.policy.skill.SkillMode;
+import io.github.heartfire.policytong.policy.skill.SkillRegistry;
 import io.github.heartfire.policytong.rag.QueryRewriter;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -34,11 +37,20 @@ public class PolicyEvidenceService {
 
     /** 默认库覆盖配置与咨询所在地独立；其他授权库仍按既有范围检索。 */
     public boolean canSearch(KbScope kb, PolicyQuestionScope questionScope, String question) {
+        return canSearch(kb, questionScope, question, SkillMode.QA, SkillRegistry.local(3));
+    }
+
+    public boolean canSearch(KbScope kb, PolicyQuestionScope questionScope, String question,
+                             SkillMode mode, SkillRegistry skillRegistry) {
         if (!KbScope.defaultPolicy().equals(kb) || defaultKbRegions.isEmpty()) return true;
+        if (questionScope == null) return false;
         if (questionScope.national()) return defaultKbRegions.contains("全国");
-        return !questionScope.unresolved() && questionScope.regions().stream().allMatch(region ->
-                defaultKbRegions.contains(region) || (defaultKbRegions.contains(BeijingPolicySkill.REGION)
-                        && BeijingPolicySkill.applies(questionScope, question)));
+        if (questionScope.unresolved()) return false;
+        if (questionScope.regions().stream().allMatch(defaultKbRegions::contains)) return true;
+        if (skillRegistry == null) return false;
+        var matched = skillRegistry.match(SkillMatchContext.of(mode, questionScope, question));
+        var covered = skillRegistry.coveredRegions(matched);
+        return defaultKbRegions.stream().anyMatch(covered::contains);
     }
 
     public record Evidence(String id, String documentId, String title, String sourceUrl, String location, String text,
@@ -193,6 +205,11 @@ public class PolicyEvidenceService {
     /** 快答的独立问题同时用于检索与地域筛选，不再次调用改写模型。 */
     public Bundle retrieveQuickAnswer(String originalQuestion, QuickAnswerQueryRewriter.Result rewrite,
                                       LocalDate asOf, KbScope scope) {
+        return retrieveQuickAnswer(originalQuestion, rewrite, asOf, scope, SkillRegistry.local(3));
+    }
+
+    public Bundle retrieveQuickAnswer(String originalQuestion, QuickAnswerQueryRewriter.Result rewrite,
+                                      LocalDate asOf, KbScope scope, SkillRegistry skillRegistry) {
         int limit = searchLimit();
         long started = System.nanoTime();
         String query = rewrite.query();
@@ -203,8 +220,11 @@ public class PolicyEvidenceService {
         diagnostics.put("rewriteTimedOut", "timeout".equals(rewrite.status()));
         diagnostics.put("rewriteStatus", rewrite.status());
         diagnostics.put("rewriteModel", rewrite.modelId());
+        var matched = skillRegistry == null ? List.<io.github.heartfire.policytong.policy.skill.Skill>of()
+                : skillRegistry.match(SkillMatchContext.of(SkillMode.QA, rewrite.scope(), query));
+        var coveredRegions = skillRegistry == null ? Set.<String>of() : skillRegistry.coveredRegions(matched);
         var documents = detailed.documents().stream()
-                .filter(document -> rewrite.scope().accepts(document, query)).toList();
+                .filter(document -> rewrite.scope().accepts(document, query, coveredRegions)).toList();
         return finishRetrieval(originalQuestion, query, limit, asOf,
                 rewrite.scope().singleRegion(), scope, new SearchResult(query, documents, diagnostics), started);
     }

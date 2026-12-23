@@ -23,7 +23,7 @@ flowchart TD
     B -->|通过| C["读取 5 轮完整历史<br/>qwen3.7-flash 改写 + 意图判断"]:::entry
     C -->|SMALL_TALK| S["不检索<br/>small-talk 提示词自然回复"]:::output
     C -->|事项或必要办理地不明| Q["sources=[]，通俗追问或回复选项表"]:::output
-    C -->|查证范围已确定| D["PolicyResearchService.investigate<br/>通用政策提示词 + 按需加载地域 Skill<br/>授权库 / 基准日 / 请求地区"]:::agent
+    C -->|查证范围已确定| D["PolicyResearchService.investigate<br/>SkillRegistry 按模式/地区/意图匹配 Skill<br/>懒加载 guidance + 工具白名单裁剪<br/>授权库 / 基准日 / 请求地区"]:::agent
     D --> R["服务端先选来源<br/>库外直接联网；库内没有适用证据或超时后联网"]:::agent
     R --> E["PolicyAgentEngine ReAct 循环<br/>最多 6 轮 / 工具 ≤8 次 / 查证预算 60s"]:::agent
     E --> F["① Think：模型 function calling<br/>（框架自动工具执行关闭）"]:::generate
@@ -117,7 +117,9 @@ flowchart TD
 
 ### 4.5 联网使用策略
 
-服务端从独立问题确定适用范围。用户已明确城市并希望比较区县时，可以按城市继续查证。默认知识库覆盖由 `POLICY_DEFAULT_KB_REGIONS` 指定（默认北京市）。超出覆盖时由服务端直接调用 `web_search`；库内没有适用证据、检索失败或超时，自动从知识库切换到联网。已确认在北京办理时，补充 `beijing-policy` Skill 的市区核对规则和来源指引。
+服务端从独立问题确定适用范围。用户已明确城市并希望比较区县时，可以按城市继续查证。默认知识库覆盖由 `POLICY_DEFAULT_KB_REGIONS` 指定（默认北京市）。超出覆盖时，`PolicyEvidenceService.canSearch` 结合 `SkillRegistry` 的覆盖地区判断默认知识库是否可用：命中 `beijing-policy` 等区域 Skill 覆盖的北京市下属区县仍可查库；库外问题直接调用 `web_search`，库内没有适用证据、检索失败或超时后自动切换到联网。
+
+`PolicyResearchService` 在进入 Agent 循环前调用 `SkillRegistry.match(SkillMatchContext(RESEARCH, scope, question, intents))`：命中 Skill 的 guidance 拼入 agent 系统提示词；来源路由后的工具集再经 `SkillRegistry.narrow()` 与 Skill 的 `tools` 白名单取交集；`ToolContext` 携带命中的区域覆盖集合用于证据过滤。已确认在北京办理时加载 `beijing-policy`；问资格/材料时命中 `policy-eligibility`；最终回答阶段同样按匹配结果注入对应 Skill guidance。`diagnostics` 记录 `skills`（`id@version#指纹`）与 `intents`，`promptVersions` 增加 `skill/<id>` 版本。
 
 `prompts/system/research-agent.md` 约定后续查证：
 
@@ -147,7 +149,7 @@ flowchart TD
 | `step` | AgentStep：含 `id/seq/type/name/title/status/inputSummary/outputSummary/durationMs`，以及结构化 `details`。阶段步骤：`SKILL query-rewrite`（需求梳理）、`LLM agent-thought`（模型调用工具前的查证思路）、`TOOL search_knowledge/read_document_chunk/web_search/web_fetch`、`SKILL policy-analysis`（已完成深度思考）。工具完成的 `details` 示例：`web_search {kind,query,count,items:[{index,title,url,site,publishedAt,summary}]}`、`search_knowledge/read_document {kind,query,count,items:[{title,location,region,validityStatus,chunkId,snippet}]}`、`web_fetch {kind,url,title,charCount,truncated,preview}`；同一 step id 从 RUNNING 更新为 COMPLETED/FAILED |
 | `sources` | 最终证据列表（库内片段 + 网页来源，含发布日期、时效、原文摘录等） |
 | 默认事件 | 最终分析回答的流式文本 |
-| `metrics` | 运行指标与诊断：`runId`、`researchMs`、`generationMs`、`sourcesMs`、`modelFirstChunkMs`、`userFirstTextMs`、`firstTextAtMs`、`lastTextAtMs`、`tailMs`、`failureReason`；diagnostics 含 `agentRounds`、`agentLlmCalls`、`agentToolCalls`、`agentFailedToolCalls`、`agentDuplicateCalls`、`agentDegraded`、`agentStopReason`、`agentGapCount`、`agentCoveredGaps`、`promptVersions` 等 |
+| `metrics` | 运行指标与诊断：`runId`、`researchMs`、`generationMs`、`sourcesMs`、`modelFirstChunkMs`、`userFirstTextMs`、`firstTextAtMs`、`lastTextAtMs`、`tailMs`、`failureReason`；diagnostics 含 `agentRounds`、`agentLlmCalls`、`agentToolCalls`、`agentFailedToolCalls`、`agentDuplicateCalls`、`agentDegraded`、`agentStopReason`、`agentGapCount`、`agentCoveredGaps`、`intents`、`skills`、`promptVersions`（含 `skill/<id>`）等 |
 | `persisted` | 登录用户会话持久化结果 |
 | `done` | 终态：`{status, runId, reason?, stage?}`；`COMPLETED` 正常完成；已输出正文后超时 `INCOMPLETE`（保留已展示内容）；未输出正文超时 `TIMED_OUT`；异常 `FAILED` |
 

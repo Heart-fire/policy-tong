@@ -1,0 +1,3 @@
+# 启用的 Skill ID（每行一个）
+gongwen-writing
+beijing-policy

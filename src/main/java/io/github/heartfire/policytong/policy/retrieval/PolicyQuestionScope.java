@@ -34,7 +34,13 @@ public record PolicyQuestionScope(boolean national, List<String> regions) {
         return userText.contains(SUFFIX.matcher(region).replaceFirst(""));
     }
 
+    private static final String BEIJING_ROOT = "北京市";
+
     public boolean accepts(Document document, String question) {
+        return accepts(document, question, Set.of());
+    }
+
+    public boolean accepts(Document document, String question, Set<String> coveredRegions) {
         if (unresolved()) return true;
         var metadata = document.getMetadata();
         String region = metadata.getOrDefault("region", "").toString();
@@ -46,15 +52,16 @@ public record PolicyQuestionScope(boolean national, List<String> regions) {
                     .toLowerCase(java.util.Locale.ROOT);
         } catch (IllegalArgumentException ignored) { }
         boolean beijingSource = host.equals("beijing.gov.cn") || host.endsWith(".beijing.gov.cn");
-        if (beijingSource && region.isBlank()) region = BeijingPolicySkill.REGION;
+        if (beijingSource && region.isBlank()) region = BEIJING_ROOT;
         var coverage = new java.util.LinkedHashSet<>(PolicyRegionScope.regionsIn(question, Set.of()));
         coverage.addAll(regions);
+        Set<String> covered = coveredRegions == null ? Set.of() : coveredRegions;
         if (national) {
             return !beijingSource && PolicyRegionScope.leadingRegions(region).isEmpty()
                     && PolicyRegionScope.leadingRegions(title).isEmpty();
         }
         for (String target : regions) {
-            if (beijingSource && !BeijingPolicySkill.covers(target)) continue;
+            if (beijingSource && !covered.contains(target)) continue;
             if (!PolicyRegionScope.isOtherRegion(target, region, title, organs, Set.of(), coverage)) return true;
         }
         return false;

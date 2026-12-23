@@ -8,6 +8,10 @@ import io.github.heartfire.policytong.policy.agent.ToolContext;
 import io.github.heartfire.policytong.policy.agent.ToolRegistry;
 import io.github.heartfire.policytong.policy.agent.tools.SearchKnowledgeTool;
 import io.github.heartfire.policytong.policy.kb.KbScope;
+import io.github.heartfire.policytong.policy.skill.Skill;
+import io.github.heartfire.policytong.policy.skill.SkillMatchContext;
+import io.github.heartfire.policytong.policy.skill.SkillMode;
+import io.github.heartfire.policytong.policy.skill.SkillRegistry;
 import io.github.heartfire.policytong.prompt.PromptRegistry;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
@@ -18,6 +22,7 @@ import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 深度思考：基于 PolicyAgentEngine 执行受控 ReAct 工具循环收集证据，
@@ -36,26 +41,40 @@ public class PolicyResearchService {
     private final PolicyEvidenceService evidenceService;
     private final ToolRegistry registry;
     private final PolicyAgentEngine engine;
+    private final SkillRegistry skillRegistry;
 
     @org.springframework.beans.factory.annotation.Autowired
     public PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools,
                                  @org.springframework.beans.factory.annotation.Value("${policy.research.max-iterations:6}") int maxIterations,
                                  @org.springframework.beans.factory.annotation.Value("${policy.research.max-tool-calls:8}") int maxToolCalls,
-                                 @org.springframework.beans.factory.annotation.Value("${policy.research.time-budget-ms:60000}") long timeBudgetMs) {
+                                 @org.springframework.beans.factory.annotation.Value("${policy.research.time-budget-ms:60000}") long timeBudgetMs,
+                                 SkillRegistry skillRegistry) {
         this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
                 120_000L, 60_000L, 8_000, 4, 2,
-                maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2));
+                maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2),
+                skillRegistry == null ? SkillRegistry.local(3) : skillRegistry);
     }
 
-    private PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools, AgentConfig config) {
+    public PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools,
+                                 int maxIterations, int maxToolCalls, long timeBudgetMs) {
+        this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
+                120_000L, 60_000L, 8_000, 4, 2,
+                maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2),
+                SkillRegistry.local(3));
+    }
+
+    private PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools, AgentConfig config,
+                                  SkillRegistry skillRegistry) {
         this.evidenceService = evidenceService;
         this.registry = new ToolRegistry(tools);
         this.engine = new PolicyAgentEngine(config);
+        this.skillRegistry = skillRegistry;
     }
 
     /** 本地测试/无 Spring 场景：仅注册知识库检索工具。 */
     public static PolicyResearchService local(PolicyEvidenceService evidenceService) {
-        return new PolicyResearchService(evidenceService, List.of(new SearchKnowledgeTool(evidenceService)), AgentConfig.defaults());
+        return new PolicyResearchService(evidenceService, List.of(new SearchKnowledgeTool(evidenceService)),
+                AgentConfig.defaults(), SkillRegistry.local(3));
     }
 
     public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
@@ -71,18 +90,30 @@ public class PolicyResearchService {
     public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
                                     ChatModel model, ChatOptions options, KbScope scope, PolicyQuestionScope policyScope,
                                     String publicQuery) {
+        return investigate(question, currentQuestion, asOf, model, options, scope, policyScope, publicQuery, Set.of());
+    }
+
+    public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
+                                    ChatModel model, ChatOptions options, KbScope scope, PolicyQuestionScope policyScope,
+                                    String publicQuery, Set<String> intents) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         String requestedRegion = policyScope == null ? evidenceService.requestedRegion(currentQuestion) : policyScope.singleRegion();
         LocalDate requestDate = asOf == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : asOf;
+        List<Skill> matchedSkills = policyScope == null ? List.of()
+                : skillRegistry.match(SkillMatchContext.of(SkillMode.RESEARCH, policyScope, currentQuestion, intents));
         String systemPrompt = PromptRegistry.render(AGENT_PROMPT, Map.of("asOf", requestDate.toString()));
-        if (policyScope != null && BeijingPolicySkill.applies(policyScope, currentQuestion)) {
-            systemPrompt += "\n\n" + BeijingPolicySkill.guidance();
+        String skillGuidance = skillRegistry.guidance(matchedSkills);
+        if (!skillGuidance.isBlank()) {
+            systemPrompt += "\n\n" + skillGuidance;
         }
-        var context = new ToolContext(scope, requestDate, currentQuestion, requestedRegion, policyScope);
+        Set<String> coveredRegions = skillRegistry.coveredRegions(matchedSkills);
+        var context = new ToolContext(scope, requestDate, currentQuestion, requestedRegion, policyScope, coveredRegions);
         var stopPolicy = new ResearchStopPolicy(currentQuestion, requestedRegion);
-        boolean localAllowed = policyScope == null || evidenceService.canSearch(scope, policyScope, currentQuestion);
+        boolean localAllowed = policyScope == null
+                || evidenceService.canSearch(scope, policyScope, currentQuestion, SkillMode.RESEARCH, skillRegistry);
         var availableTools = localAllowed ? registry : new ToolRegistry(registry.all().stream()
                 .filter(tool -> !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
+        availableTools = skillRegistry.narrow(availableTools, matchedSkills);
         var sourcePlan = policyScope == null || availableTools.get("web_search") == null ? null
                 : new PolicyAgentEngine.SourcePlan(localAllowed && availableTools.get("search_knowledge") != null
                         ? "search_knowledge" : "web_search",
@@ -111,6 +142,8 @@ public class PolicyResearchService {
                         diagnostics.put("agentCoveredGaps", stopPolicy.coveredGaps(finished.documents()));
                         diagnostics.put("agentMs", (System.nanoTime() - startedNanos) / 1_000_000);
                         diagnostics.put("researchSourceRoute", localAllowed ? "knowledge_or_web" : "web");
+                        diagnostics.put("intents", intents.stream().sorted().toList());
+                        diagnostics.put("skills", matchedSkills.stream().map(skillRegistry::versionTag).toList());
                         var bundle = evidenceService.assembleAgentEvidence(question, currentQuestion, requestDate,
                                 finished.documents().stream().filter(context::accepts).toList(),
                                 evidenceService.searchLimit(), requestedRegion, diagnostics);

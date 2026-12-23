@@ -4,10 +4,13 @@ import io.github.heartfire.policytong.policy.agent.AgentStep;
 import io.github.heartfire.policytong.policy.chat.QuickAnswerHistory;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.retrieval.CitationCorrector;
-import io.github.heartfire.policytong.policy.retrieval.BeijingPolicySkill;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import io.github.heartfire.policytong.policy.retrieval.PolicyResearchService;
 import io.github.heartfire.policytong.policy.retrieval.QuickAnswerQueryRewriter;
+import io.github.heartfire.policytong.policy.skill.Skill;
+import io.github.heartfire.policytong.policy.skill.SkillMatchContext;
+import io.github.heartfire.policytong.policy.skill.SkillMode;
+import io.github.heartfire.policytong.policy.skill.SkillRegistry;
 import io.github.heartfire.policytong.prompt.PromptRegistry;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
@@ -48,6 +51,7 @@ public class PolicyApp {
     private final PolicyEvidenceService evidenceService;
     private final PolicyResearchService researchService;
     private final QuickAnswerQueryRewriter quickAnswerRewriter;
+    private final SkillRegistry skillRegistry;
     @org.springframework.beans.factory.annotation.Value("${policy.generation.first-chunk-timeout-ms:60000}")
     private long generationFirstChunkTimeoutMs = 60_000;
     @org.springframework.beans.factory.annotation.Value("${policy.generation.idle-timeout-ms:30000}")
@@ -70,15 +74,23 @@ public class PolicyApp {
         this(defaultModel, chatMemory, evidenceService, quickAnswerRewriter, PolicyResearchService.local(evidenceService));
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
                      ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter,
                      PolicyResearchService researchService) {
+        this(defaultModel, chatMemory, evidenceService, quickAnswerRewriter, researchService,
+                SkillRegistry.local(3));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
+                     ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter,
+                     PolicyResearchService researchService, SkillRegistry skillRegistry) {
         this.defaultModel = defaultModel;
         this.chatMemory = chatMemory;
         this.evidenceService = evidenceService;
         this.quickAnswerRewriter = quickAnswerRewriter;
         this.researchService = researchService;
+        this.skillRegistry = skillRegistry;
     }
 
     /** 测试用：显式配置最终生成阶段的首块与流空闲超时。 */
@@ -128,6 +140,7 @@ public class PolicyApp {
             diagnostics.put("rewriteTimedOut", "timeout".equals(rewrite.status()));
             diagnostics.put("rewriteStatus", rewrite.status());
             diagnostics.put("rewriteModel", rewrite.modelId());
+            diagnostics.put("intents", rewrite.intents().stream().sorted().toList());
             Flux<StreamEvent> output;
             String promptId = QA_PROMPT;
             if (rewrite.smallTalk()) {
@@ -136,12 +149,13 @@ public class PolicyApp {
             } else if (rewrite.mustClarify()) {
                 diagnostics.put("policySourceRoute", "clarification");
                 output = clarification(rewrite);
-            } else if (!evidenceService.canSearch(scope, rewrite.scope(), rewrite.query())) {
+            } else if (!evidenceService.canSearch(scope, rewrite.scope(), rewrite.query(), SkillMode.QA, skillRegistry)) {
                 diagnostics.put("policySourceRoute", "outside_coverage");
                 output = Flux.just(new StreamEvent("sources", List.of()), new StreamEvent(null,
                         "当前知识库没有覆盖你要查的地区或适用范围。可以切换到深度思考，查找相关官方资料。"));
             } else {
-                var bundle = evidenceService.retrieveQuickAnswer(question, rewrite, asOf == null ? todayDate() : asOf, scope);
+                var bundle = evidenceService.retrieveQuickAnswer(question, rewrite, asOf == null ? todayDate() : asOf,
+                        scope, skillRegistry);
                 diagnostics.putAll(bundle.diagnostics());
                 output = answerWithEvidence(question, model, options, QA_PROMPT, bundle,
                         history, rewrite, diagnostics);
@@ -191,7 +205,11 @@ public class PolicyApp {
     public Flux<StreamEvent> streamWriting(String question, String conversationId, ChatModel model,
                                            ChatMemory memory, ChatOptions options, String writingType) {
         return Flux.defer(() -> {
-            String writingSystem = PromptRegistry.text("system/writing");
+            var matched = skillRegistry.match(SkillMatchContext.forWriting(writingType));
+            String writingSystem = skillRegistry.guidance(matched, writingType);
+            if (writingSystem.isBlank()) {
+                throw new IllegalStateException("写作模式缺少可用 Skill：gongwen-writing");
+            }
             String typeLine = writingType == null || writingType.isBlank()
                     ? ""
                     : PromptRegistry.render("dynamic/writing-type", java.util.Map.of("writingType", writingType)) + "\n";
@@ -250,7 +268,7 @@ public class PolicyApp {
                     question, rewriteSummary, rewrite.elapsedMs());
             Flux<StreamEvent> rewriteEvent = Flux.just(new StreamEvent("step", rewriteStep.toMap()));
             var output = rewriteEvent.concatWith(researchService.investigate(rewrite.query(), rewrite.query(), requestDate,
-                            model, options, scope, rewrite.scope(), rewrite.publicSearchQuery())
+                            model, options, scope, rewrite.scope(), rewrite.publicSearchQuery(), rewrite.intents())
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
                         case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
@@ -259,6 +277,7 @@ public class PolicyApp {
                             diagnostics.put("rewriteMs", rewrite.elapsedMs());
                             diagnostics.put("rewriteStatus", rewrite.status());
                             diagnostics.put("rewriteModel", rewrite.modelId());
+                            diagnostics.put("intents", rewrite.intents().stream().sorted().toList());
                             diagnostics.put("researchMs", elapsedMs(researchStarted));
                             diagnostics.put("historyRounds", window.size() / 2);
                             var shared = withPromptVersions(diagnostics, RESEARCH_PROMPT);
@@ -347,8 +366,14 @@ public class PolicyApp {
                         "unknownLabel", io.github.heartfire.policytong.policy.retrieval.PolicyEffectiveness.Status.UNKNOWN.label())),
                 "answerFormatRule", PromptRegistry.text("rules/answer-format"),
                 "evidence", bundle.context()));
-        if (BeijingPolicySkill.applies(rewrite.scope(), rewrite.query())) {
-            system += "\n\n" + BeijingPolicySkill.guidance();
+        SkillMode skillMode = research ? SkillMode.RESEARCH : SkillMode.QA;
+        List<Skill> matchedSkills = skillRegistry.match(SkillMatchContext.of(skillMode, rewrite.scope(), rewrite.query(), rewrite.intents()));
+        String skillGuidance = skillRegistry.guidance(matchedSkills);
+        if (!skillGuidance.isBlank()) {
+            system += "\n\n" + skillGuidance;
+        }
+        if (!matchedSkills.isEmpty()) {
+            diagnostics.put("skills", matchedSkills.stream().map(skillRegistry::versionTag).toList());
         }
         var messages = new ArrayList<Message>();
         messages.add(new SystemMessage(system));
@@ -453,6 +478,13 @@ public class PolicyApp {
             ids.add("rules/answer-format");
         }
         for (String id : ids) versions.put(id, PromptRegistry.get(id).version());
+        if (merged.get("skills") instanceof List<?> skills) {
+            for (Object item : skills) {
+                String tag = String.valueOf(item);
+                int at = tag.indexOf('@');
+                if (at > 0 && at + 1 < tag.length()) versions.put("skill/" + tag.substring(0, at), tag.substring(at + 1));
+            }
+        }
         merged.put("promptVersions", versions);
         return merged;
     }

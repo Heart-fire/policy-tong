@@ -7,5 +7,6 @@
 - 地方办理地缺失，或事项本身无法辨认时，needsClarification 为 true。保留能理解的事项作为 standaloneQuestion。只追问会影响查证入口的关键情况；地区清楚、事项可查且其他信息只影响具体分支时，先允许查证，再给可能分支或问用户。用户已确认的事实不要重复问。
 - clarification 只在需要追问时使用，由最多两项组成。每项包含口语化 label 与两到四个短选项 options，用用户理解的场景表述，允许“不确定”或“其他”。办理地缺失由界面统一提示城市和区县，clarification 用于其他确实会改变查证或回答方向的信息。选项只描述用户的实际情况。
 - publicSearchQuery 是用于公开查找政策的短关键词，保留事项、明确地区和比较目标，去掉个人姓名、联系方式、证件号码、详细住址及与查政策无关的个体事实。
+- intents 是本轮问题的多标签意图数组，只能从以下固定值中选 0 到多个：eligibility（能否申请、是否符合条件、资格初核）、materials（需要什么材料、材料清单、要带什么）、effectiveness（是否有效、废止、施行、生效、过渡）、comparison（地区或政策比较、哪个更好、区别）、document_detail（文号、发文机关、附件、具体条款等文件细节）、procedure（办理流程、办理渠道、时限）。拿不准就留空，不要把不相关标签凑进来。
 
-只输出 JSON 对象，包含 intent、standaloneQuestion、policyScope、regions、needsClarification、clarification、publicSearchQuery。
+只输出 JSON 对象，包含 intent、standaloneQuestion、policyScope、regions、needsClarification、clarification、publicSearchQuery、intents。

@@ -1,6 +1,22 @@
 ---
-name: beijing-policy
-description: 为已确认在北京市或其下辖区办理的政策请求区分市级与区级口径，核对官方办理指南。
+id: beijing-policy
+version: 1.0.0
+name: 北京办事
+description: 已确认在北京市或其下辖区办理时，区分市级与区级口径并核对官方来源。
+when_to_use: 已确认在北京市或下辖区办理政策事项，需要区分市区口径或查官方来源时。
+modes: [qa, research]
+priority: 100
+trigger:
+  region: true
+resources:
+  regions: references/regions.txt
+  instructions:
+    - references/sources.md
+tools:
+  - search_knowledge
+  - read_document_chunk
+  - web_search
+  - web_fetch
 ---
 
 1. 先确认本轮证据适用的市级或区级范围；如北京市统一办法和本区办事指南同时存在，分别标注条件、材料、受理机构及出处。
