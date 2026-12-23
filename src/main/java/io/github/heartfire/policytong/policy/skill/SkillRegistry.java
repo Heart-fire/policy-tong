@@ -41,7 +41,7 @@ public final class SkillRegistry {
     private static final Pattern PROFILE_KEY = Pattern.compile("[a-z0-9-]{1,32}");
     private static final Pattern INTENT_LABEL = Pattern.compile("[a-z0-9_-]{1,40}");
     private static final Set<String> TOP_LEVEL_KEYS = Set.of(
-            "id", "version", "name", "description", "when_to_use", "modes", "priority", "trigger", "resources", "tools");
+            "id", "version", "name", "title", "description", "when_to_use", "modes", "priority", "trigger", "resources", "tools");
     private static final Set<String> TRIGGER_KEYS = Set.of("region", "intent", "writing_type");
     private static final Set<String> RESOURCE_KEYS = Set.of("instructions", "by_writing_type", "regions");
     private static final int MAX_DESCRIPTION_CHARS = 500;
@@ -150,7 +150,7 @@ public final class SkillRegistry {
         for (Skill skill : matched) {
             Skill known = requireKnown(skill);
             if (out.length() > 0) out.append("\n\n");
-            out.append("## 技能：").append(known.name()).append("\n\n").append(known.body());
+            out.append("## 技能：").append(known.title()).append("\n\n").append(known.body());
             for (String path : known.instructions()) {
                 out.append("\n\n### 参考：").append(path).append("\n\n")
                         .append(resourceByPath(known.id(), path).strip());
@@ -328,6 +328,12 @@ public final class SkillRegistry {
         String version = requiredString(root, "version", id);
         if (!VERSION.matcher(version).matches()) throw new IllegalStateException("Skill " + id + " 版本号格式无效：" + version);
         String name = requiredString(root, "name", id);
+        if (!name.equals(id) || !SKILL_ID.matcher(name).matches()) {
+            throw new IllegalStateException("Skill " + id + " 的 name 必须与目录一致且为小写字母/数字/连字符：" + name);
+        }
+        String title = optionalString(root, "title", id);
+        if (title == null) title = name;
+        if (title.length() > 80) throw new IllegalStateException("Skill " + id + " 的 title 过长（最多 80 字符）");
         String description = requiredString(root, "description", id);
         if (description.length() > MAX_DESCRIPTION_CHARS) {
             throw new IllegalStateException("Skill " + id + " description 过长（最多 " + MAX_DESCRIPTION_CHARS + " 字符）");
@@ -388,7 +394,7 @@ public final class SkillRegistry {
             }
             tools = Optional.of(Set.copyOf(whitelist));
         }
-        return new Skill(id, version, name, description, whenToUse, modes, priority, trigger, body,
+        return new Skill(id, version, name, title, description, whenToUse, modes, priority, trigger, body,
                 instructions, byWritingType, regions, tools);
     }
 
@@ -501,6 +507,15 @@ public final class SkillRegistry {
         Object value = map.get(key);
         if (!(value instanceof String text) || text.isBlank()) {
             throw new IllegalStateException("Skill " + id + " 缺少必填字段：" + key);
+        }
+        return text.strip();
+    }
+
+    private static String optionalString(Map<String, Object> map, String key, String id) {
+        Object value = map.get(key);
+        if (value == null) return null;
+        if (!(value instanceof String text) || text.isBlank()) {
+            throw new IllegalStateException("Skill " + id + " 的字段 " + key + " 必须为非空字符串");
         }
         return text.strip();
     }

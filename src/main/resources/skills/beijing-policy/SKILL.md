@@ -1,7 +1,8 @@
 ---
 id: beijing-policy
 version: 1.0.0
-name: 北京办事
+name: beijing-policy
+title: 北京办事
 description: 已确认在北京市或其下辖区办理时，区分市级与区级口径并核对官方来源。
 when_to_use: 已确认在北京市或下辖区办理政策事项，需要区分市区口径或查官方来源时。
 modes: [qa, research]

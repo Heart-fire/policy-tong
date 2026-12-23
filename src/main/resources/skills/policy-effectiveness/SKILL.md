@@ -1,7 +1,8 @@
 ---
 id: policy-effectiveness
 version: 1.0.0
-name: 政策时效与版本核对
+name: policy-effectiveness
+title: 政策时效与版本核对
 description: 依据基准日和证据原文核对政策是否有效、何时施行、是否废止及新旧办法过渡安排。
 when_to_use: 用户询问政策现在是否有效、何时施行/生效、是否废止、旧办法过渡或期满后能否继续/重新申请时。
 modes: [qa, research]

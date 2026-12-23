@@ -151,8 +151,9 @@ final class PolicyRegionScope {
                 continue;
             }
             // 非行政区划的「X区/地区」组合，避免「部分街区」「社区」「部分地区」被当作地名。
+            // 注意不能过滤山/港/矿/林/郊：南山区、港口区、峰峰矿区、神农架林区、郊区都是真实行政区名。
             if ("区".equals(suffix) && i > 0
-                    && "街园景小校辖片厂港库矿林牧郊山灾商展专住社".indexOf(text.charAt(i - 1)) >= 0) {
+                    && "街园景小校辖片厂库牧灾商展专住社".indexOf(text.charAt(i - 1)) >= 0) {
                 i += suffix.length();
                 continue;
             }

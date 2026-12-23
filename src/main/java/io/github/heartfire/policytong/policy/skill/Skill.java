@@ -13,6 +13,7 @@ public record Skill(
         String id,
         String version,
         String name,
+        String title,
         String description,
         String whenToUse,
         Set<SkillMode> modes,

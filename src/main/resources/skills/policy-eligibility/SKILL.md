@@ -1,7 +1,8 @@
 ---
 id: policy-eligibility
 version: 1.0.0
-name: 资格初核与材料清单
+name: policy-eligibility
+title: 资格初核与材料清单
 description: 依据本轮证据逐项核对个人是否符合政策条件，并按原文列出材料清单。
 when_to_use: 用户询问能否申请、是否符合条件、资格初核、需要什么材料或要带什么时。
 modes: [qa, research]

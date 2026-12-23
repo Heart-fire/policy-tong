@@ -1,7 +1,8 @@
 ---
 id: policy-cross-region
 version: 1.0.0
-name: 跨地区政策比较与适用范围核对
+name: policy-cross-region
+title: 跨地区政策比较与适用范围核对
 description: 对多个地区或多个层级政策分别查证、对照差异并判断文件适用范围，不强行排名、不跨地区套用。
 when_to_use: 用户比较不同城市/区县政策、询问地区差异或某政策是否适用于另一地区时。
 modes: [qa, research]
