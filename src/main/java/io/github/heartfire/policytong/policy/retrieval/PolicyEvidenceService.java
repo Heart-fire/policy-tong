@@ -44,6 +44,8 @@ public class PolicyEvidenceService {
                              SkillMode mode, SkillRegistry skillRegistry) {
         if (!KbScope.defaultPolicy().equals(kb) || defaultKbRegions.isEmpty()) return true;
         if (questionScope == null) return false;
+        if (PolicyQuestionScope.namedDocument(question)
+                && (questionScope.unresolved() || questionScope.national())) return true;
         if (questionScope.national()) return defaultKbRegions.contains("全国");
         if (questionScope.unresolved()) return false;
         if (questionScope.regions().stream().allMatch(defaultKbRegions::contains)) return true;

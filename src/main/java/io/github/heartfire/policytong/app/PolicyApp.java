@@ -141,6 +141,9 @@ public class PolicyApp {
             diagnostics.put("rewriteStatus", rewrite.status());
             diagnostics.put("rewriteModel", rewrite.modelId());
             diagnostics.put("intents", rewrite.intents().stream().sorted().toList());
+            diagnostics.put("rewrittenQuery", rewrite.query());
+            diagnostics.put("rewrittenRegions", rewrite.scope().regions());
+            diagnostics.put("rewrittenScope", rewrite.scope().national() ? "national" : rewrite.scope().unresolved() ? "unresolved" : "local");
             Flux<StreamEvent> output;
             String promptId = QA_PROMPT;
             if (rewrite.smallTalk()) {
@@ -278,6 +281,9 @@ public class PolicyApp {
                             diagnostics.put("rewriteStatus", rewrite.status());
                             diagnostics.put("rewriteModel", rewrite.modelId());
                             diagnostics.put("intents", rewrite.intents().stream().sorted().toList());
+                            diagnostics.put("rewrittenQuery", rewrite.query());
+                            diagnostics.put("rewrittenRegions", rewrite.scope().regions());
+                            diagnostics.put("rewrittenScope", rewrite.scope().national() ? "national" : rewrite.scope().unresolved() ? "unresolved" : "local");
                             diagnostics.put("researchMs", elapsedMs(researchStarted));
                             diagnostics.put("historyRounds", window.size() / 2);
                             var shared = withPromptVersions(diagnostics, RESEARCH_PROMPT);

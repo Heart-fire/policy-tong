@@ -80,7 +80,9 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
                       boolean smallTalk, PolicyQuestionScope scope, String clarification, String publicSearchQuery) {
             this(query, needsClarification, elapsedMs, status, modelId, smallTalk, scope, clarification, publicSearchQuery, Set.of());
         }
-        public boolean mustClarify() { return needsClarification || scope.unresolved(); }
+        public boolean mustClarify() {
+            return needsClarification || (scope.unresolved() && !PolicyQuestionScope.namedDocument(query));
+        }
     }
 
     public Result rewrite(String question, List<Message> history) {
@@ -181,10 +183,14 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
         var regions = new java.util.LinkedHashSet<String>();
         for (var node : output.path("regions")) {
             String candidate = node.asText("").strip();
-            if (PolicyQuestionScope.validRegion(candidate) && PolicyQuestionScope.mentioned(query, candidate)
-                    && (PolicyQuestionScope.mentioned(question, candidate)
-                    || PolicyQuestionScope.mentioned(previous, candidate))) {
-                regions.add(candidate);
+            if (!PolicyQuestionScope.validRegion(candidate)) continue;
+            for (String region : PolicyQuestionScope.fromText(candidate).regions()) {
+                if (PolicyQuestionScope.mentioned(query, region)
+                        && (PolicyQuestionScope.mentioned(question, region)
+                        || PolicyQuestionScope.mentioned(previous, region))) {
+                    regions.add(region);
+                }
+                if (regions.size() >= 8) break;
             }
             if (regions.size() >= 8) break;
         }

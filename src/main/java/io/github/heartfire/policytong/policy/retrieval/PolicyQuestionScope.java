@@ -10,6 +10,9 @@ public record PolicyQuestionScope(boolean national, List<String> regions) {
     private static final Pattern NATIONAL = Pattern.compile("全国|国家层面|国家统一|中央层面");
     private static final Pattern REGION = Pattern.compile("[\\p{IsHan}]{2,15}(?:特别行政区|自治区|自治州|自治县|自治旗|地区|省|市|区|县|旗|盟)");
     private static final Pattern SUFFIX = Pattern.compile("(?:特别行政区|自治区|自治州|自治县|自治旗|地区|[省市区县旗盟])$");
+    /** 用户点名具体文件（标题/文种）时，可先检索该文件再按时效与适用范围作答，不因未写办理地追问。 */
+    private static final Pattern NAMED_DOCUMENT = Pattern.compile(
+            "《[^》]{2,80}》|(?:办法|规定|通告|通知|公告|决定|细则|条例|规划|实施方案|批复|复函)");
 
     public PolicyQuestionScope {
         regions = List.copyOf(regions);
@@ -29,6 +32,10 @@ public record PolicyQuestionScope(boolean national, List<String> regions) {
     }
 
     static boolean validRegion(String name) { return REGION.matcher(name).matches(); }
+
+    static boolean namedDocument(String text) {
+        return text != null && NAMED_DOCUMENT.matcher(text).find();
+    }
 
     static boolean mentioned(String userText, String region) {
         return userText.contains(SUFFIX.matcher(region).replaceFirst(""));
@@ -56,6 +63,7 @@ public record PolicyQuestionScope(boolean national, List<String> regions) {
         var coverage = new java.util.LinkedHashSet<>(PolicyRegionScope.regionsIn(question, Set.of()));
         coverage.addAll(regions);
         Set<String> covered = coveredRegions == null ? Set.of() : coveredRegions;
+        if (national && namedDocument(question)) return true;
         if (national) {
             return !beijingSource && PolicyRegionScope.leadingRegions(region).isEmpty()
                     && PolicyRegionScope.leadingRegions(title).isEmpty();
