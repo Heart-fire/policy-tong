@@ -1,7 +1,6 @@
 package io.github.heartfire.policytong.controller;
 
 import io.github.heartfire.policytong.app.PolicyApp;
-import io.github.heartfire.policytong.app.SmallTalkShortPath;
 import io.github.heartfire.policytong.config.ChatModelRegistry;
 import io.github.heartfire.policytong.config.WritingTypeCatalog;
 import io.github.heartfire.policytong.policy.auth.AuthPrincipal;
@@ -65,6 +64,7 @@ public class PolicyController {
     private final QaMetricsRepository metricsRepository;
     private final AgentStepRepository stepRepository;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
+    private final GuestChatMemory guestQuickAnswerMemory = new GuestChatMemory();
 
     public PolicyController(PolicyApp policyApp, SseRunCoordinator runs,
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
@@ -104,10 +104,11 @@ public class PolicyController {
         String rawChatId = conversationId(chatId);
         String scope = GuestConversationIdentity.scope(request, rawChatId);
         KbScope kbScope = resolveKbScope(kbIds, request);
+        String memoryKey = scope + "|" + kbScope.kbIds().stream().sorted().toList();
         var diagnostics = new java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>>();
         long started = System.nanoTime();
         return runChat(message, request, rawChatId, scope, "qa", "/ai/policy_app/chat/sse", selected, Map.of(),
-                memory -> policyApp.streamAnswer(message, scope, selected.chatModel(), memory, selected.options(),
+                memory -> policyApp.streamAnswer(message, memoryKey, selected.chatModel(), memory, selected.options(),
                         requestDate, kbScope, diagnostics::set), kbScope, diagnostics, started);
     }
 
@@ -158,11 +159,11 @@ public class PolicyController {
         if (extraAttributes != null) attributes.putAll(extraAttributes);
         var outputChars = new AtomicLong();
         return runs.open(scope, Duration.ofMinutes(3), attributes, context -> {
-            // 纯寒暄直接回复，不进入安全检查、检索或模型调用；公文写作模式不适用。
-            String shortcut = "writing".equals(mode) ? null : SmallTalkShortPath.reply(message);
-            if (shortcut != null) return smallTalk(context, userId, rawChatId, mode, message, shortcut);
             if (blocked(message, context)) return "REJECTED";
-            var memory = userId == null ? guestMemory : chatService.memoryFor(userId, rawChatId);
+            boolean quickAnswer = "qa".equals(mode);
+            var memory = quickAnswer
+                    ? (userId == null ? guestQuickAnswerMemory : chatService.quickAnswerMemoryFor(userId, rawChatId, kbScope))
+                    : (userId == null ? guestMemory : chatService.memoryFor(userId, rawChatId));
             var answer = new StringBuilder();
             var sourcesRef = new AtomicReference<List<Object>>(List.of());
             producer.apply(memory).doOnNext(event -> {
@@ -178,12 +179,14 @@ public class PolicyController {
                     outputChars.addAndGet(chunk.length());
                 }
             }).doFinally(signal -> context.attribute("outputChars", String.valueOf(outputChars.get()))).blockLast();
+            context.checkActive();
             if (!"writing".equals(mode)) {
                 emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
                         startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString());
             }
             if (userId != null) {
-                var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get());
+                var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get(),
+                        quickAnswer ? kbScope : null);
                 context.emit("persisted", saved);
             }
             return "COMPLETED";
@@ -200,7 +203,8 @@ public class PolicyController {
                     ? Map.of() : new LinkedHashMap<>(diagnosticsRef.get());
             long totalMs = Math.max(0, (System.nanoTime() - startedAtNanos) / 1_000_000);
             long retrievalMs = diagnostics.get("retrievalMs") instanceof Number n ? n.longValue() : 0L;
-            long generationMs = Math.max(0L, totalMs - retrievalMs);
+            long quickRewriteMs = "qa".equals(mode) && diagnostics.get("rewriteMs") instanceof Number n ? n.longValue() : 0L;
+            long generationMs = Math.max(0L, totalMs - retrievalMs - quickRewriteMs);
             int citationCount = 0;
             var matcher = java.util.regex.Pattern.compile("[\\[［](E\\d+)[\\]］]").matcher(answer == null ? "" : answer);
             while (matcher.find()) citationCount++;
@@ -230,19 +234,6 @@ public class PolicyController {
         } catch (RuntimeException ignored) {
             // 指标采集失败不影响问答响应
         }
-    }
-
-    /** 寒暄短路径：无引用、无检索，直接下发固定回复并按需持久化会话。 */
-    private String smallTalk(SseRunCoordinator.RunContext context, UUID userId, String rawChatId,
-                             String mode, String message, String reply) {
-        context.emit("sources", List.of());
-        context.attribute("outputChars", String.valueOf(reply.length()));
-        context.emit(null, reply);
-        if (userId != null) {
-            var saved = chatService.saveTurn(userId, rawChatId, mode, message, reply, List.of());
-            context.emit("persisted", saved);
-        }
-        return "COMPLETED";
     }
 
     private static UUID currentUserId(HttpServletRequest request) {

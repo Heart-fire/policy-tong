@@ -6,6 +6,7 @@ import io.github.heartfire.policytong.policy.ingestion.IngestTaskRepository;
 import io.github.heartfire.policytong.policy.ingestion.OfficialCorpusFetcher;
 import io.github.heartfire.policytong.policy.retrieval.CorpusVectorStore;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
+import io.github.heartfire.policytong.policy.retrieval.QuickAnswerQueryRewriter;
 import io.github.heartfire.policytong.rag.QueryRewriter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +36,13 @@ import static org.mockito.Mockito.*;
 /** 真实PG配合合成政策和三维测试向量，不测语义效果。 */
 @EnabledIfEnvironmentVariable(named = "POLICY_INGEST_TEST_DB", matches = "true")
 class PolicyCorpusIntegrationTest {
+    private static QuickAnswerQueryRewriter quickRewriter() {
+        var rewriter = mock(QuickAnswerQueryRewriter.class);
+        when(rewriter.rewrite(anyString(), anyList())).thenAnswer(invocation ->
+                new QuickAnswerQueryRewriter.Result(invocation.getArgument(0), false, 0, "ok", "qwen3.7-flash"));
+        return rewriter;
+    }
+
     private static IngestTaskRepository.Connections connections;
     private static PolicyCorpusRepository repository;
     private static final PolicyCorpusRepository.Profile PROFILE = new PolicyCorpusRepository.Profile(
@@ -184,7 +192,7 @@ class PolicyCorpusIntegrationTest {
         var rewriter = mock(QueryRewriter.class); when(rewriter.doQueryRewrite("需要什么材料")).thenReturn("申请材料");
         ChatModel model = mock(ChatModel.class);
         when(model.stream(any(org.springframework.ai.chat.prompt.Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("合成样本要求甲表 [E1]"))))));
-        var app = new PolicyApp(model, MessageWindowChatMemory.builder().build(), new PolicyEvidenceService(store, rewriter, 5, 0.6));
+        var app = new PolicyApp(model, MessageWindowChatMemory.builder().build(), new PolicyEvidenceService(store, rewriter, 5, 0.6), quickRewriter());
         var events = app.streamAnswer("需要什么材料", "synthetic-answer", model).collectList().block();
         assertEquals("sources", events.getFirst().event());
         assertTrue(events.getLast().data().toString().contains("[E1]"));
@@ -427,7 +435,7 @@ class PolicyCorpusIntegrationTest {
 
         ChatModel model = mock(ChatModel.class);
         when(model.stream(any(org.springframework.ai.chat.prompt.Prompt.class))).thenReturn(Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("合成回答 [E1]"))))));
-        var app = new PolicyApp(model, MessageWindowChatMemory.builder().build(), service);
+        var app = new PolicyApp(model, MessageWindowChatMemory.builder().build(), service, quickRewriter());
         var events = app.streamAnswer("合成元数据检索正文", "meta-flow-chat", model).collectList().block();
         assertNotNull(events);
         String sourcesJson = String.valueOf(events.getFirst().data());

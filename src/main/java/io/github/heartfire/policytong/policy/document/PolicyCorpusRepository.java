@@ -196,6 +196,21 @@ public final class PolicyCorpusRepository {
         try (var connection = connections.open()) { ensureProfile(connection, profile); }
     }
 
+    /** 已入库资料中出现的地区字典，用于通用地域识别。 */
+    public List<String> distinctRegions() throws SQLException {
+        try (var connection = connections.open();
+             var statement = connection.prepareStatement(
+                     "SELECT DISTINCT btrim(region) FROM policy_corpus.t_policy_metadata_snapshot WHERE btrim(region) <> ''");
+             var rows = statement.executeQuery()) {
+            var regions = new ArrayList<String>();
+            while (rows.next()) {
+                String value = rows.getString(1);
+                if (value != null && !value.isBlank()) regions.add(value);
+            }
+            return List.copyOf(regions);
+        }
+    }
+
     static void ensureProfile(Connection connection, Profile p) throws SQLException {
         execute(connection, """
                 INSERT INTO policy_corpus.t_embedding_profile(id,provider,model,revision,dimensions,text_recipe)

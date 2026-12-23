@@ -52,7 +52,7 @@ public final class PolicyResearchService {
         return Flux.create(sink -> {
             var sequence = new java.util.concurrent.atomic.AtomicInteger();
             int limit = evidenceService.searchLimit();
-            String requestedDistrict = PolicyDistrictScope.singleRequestedDistrict(currentQuestion);
+            String requestedDistrict = evidenceService.requestedRegion(currentQuestion);
             checkActive(sink);
             sink.next(new Step("SEARCHING", 1, 0, List.of(), null, null));
             sink.next(new Trace(AgentStep.completed(sequence.incrementAndGet(), AgentStep.SKILL,

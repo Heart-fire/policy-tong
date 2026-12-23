@@ -27,6 +27,7 @@ public class PolicyEvidenceService {
     private final QueryRewriter rewriter;
     private final int topK;
     private final double threshold;
+    private final java.util.function.Supplier<Set<String>> knownRegions;
 
     public record Evidence(String id, String documentId, String title, String sourceUrl, String location, String text,
                            String chunkId, String versionId, String captureId, String rawSha256, String profileId,
@@ -83,8 +84,28 @@ public class PolicyEvidenceService {
     public PolicyEvidenceService(@Qualifier("policyVectorStore") VectorStore store, QueryRewriter rewriter,
                                  @Value("${policy.retrieval.top-k:5}") int topK,
                                  @Value("${policy.retrieval.threshold:0.6}") double threshold) {
+        this(store, rewriter, topK, threshold, Set::of);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PolicyEvidenceService(@Qualifier("policyVectorStore") VectorStore store, QueryRewriter rewriter,
+                                 @Value("${policy.retrieval.top-k:5}") int topK,
+                                 @Value("${policy.retrieval.threshold:0.6}") double threshold,
+                                 PolicyRegionCatalog regionCatalog) {
+        this(store, rewriter, topK, threshold,
+                regionCatalog == null ? Set::of : regionCatalog::regions);
+    }
+
+    private PolicyEvidenceService(VectorStore store, QueryRewriter rewriter, int topK, double threshold,
+                                  java.util.function.Supplier<Set<String>> knownRegions) {
         if (topK < 1 || topK > 20 || threshold < 0 || threshold > 1) throw new IllegalArgumentException("检索参数超出允许范围");
         this.store = store; this.rewriter = rewriter; this.topK = topK; this.threshold = threshold;
+        this.knownRegions = knownRegions == null ? Set::of : knownRegions;
+    }
+
+    /** 识别问题中明确写出的最具体地区；供深度思考等调用方复用。 */
+    public String requestedRegion(String question) {
+        return PolicyRegionScope.singleRequestedRegion(question, knownRegions.get());
     }
 
     private static final Pattern HISTORICAL_OR_VALIDITY_INTENT =
@@ -109,7 +130,7 @@ public class PolicyEvidenceService {
     /** 在已授权知识库范围内检索并组装证据；scope 为空或空库集合直接失败关闭。 */
     public Bundle retrieveInScope(String retrievalInput, LocalDate asOf, String currentQuestion, KbScope scope) {
         return retrieve(retrievalInput, searchLimit(), asOf,
-                PolicyDistrictScope.singleRequestedDistrict(currentQuestion), scope);
+                PolicyRegionScope.singleRequestedRegion(currentQuestion, knownRegions.get()), scope);
     }
 
     public Bundle retrieveForPreparation(String originalQuestion) {
@@ -123,7 +144,30 @@ public class PolicyEvidenceService {
         if (asOf == null) throw new IllegalArgumentException("基准日不能为空");
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         long started = System.nanoTime();
-        var search = search(originalQuestion, limit, scope);
+        return finishRetrieval(originalQuestion, originalQuestion, limit, asOf, requestedDistrict, scope,
+                search(originalQuestion, limit, scope), started);
+    }
+
+    /** 快答的独立问题同时用于检索与地域筛选，不再次调用改写模型。 */
+    public Bundle retrieveQuickAnswer(String originalQuestion, QuickAnswerQueryRewriter.Result rewrite,
+                                      LocalDate asOf, KbScope scope) {
+        int limit = searchLimit();
+        long started = System.nanoTime();
+        String query = rewrite.query();
+        String originalVectorQuery = QuickAnswerQueryRewriter.dependsOnHistory(originalQuestion) ? query : originalQuestion;
+        var detailed = searchDetailedDocs(query, originalVectorQuery, query, limit, scope);
+        var diagnostics = new java.util.LinkedHashMap<>(detailed.diagnostics());
+        diagnostics.put("rewriteMs", rewrite.elapsedMs());
+        diagnostics.put("rewriteTimedOut", "timeout".equals(rewrite.status()));
+        diagnostics.put("rewriteStatus", rewrite.status());
+        diagnostics.put("rewriteModel", rewrite.modelId());
+        return finishRetrieval(originalQuestion, query, limit, asOf,
+                PolicyRegionScope.singleRequestedRegion(query, knownRegions.get()),
+                scope, new SearchResult(query, detailed.documents(), diagnostics), started);
+    }
+
+    private Bundle finishRetrieval(String originalQuestion, String evidenceQuestion, int limit, LocalDate asOf, String requestedDistrict,
+                                   KbScope scope, SearchResult search, long started) {
         Map<String, Object> diagnostics = new java.util.LinkedHashMap<>(search.diagnostics());
         diagnostics.put("rewriteMs", search.diagnostics().getOrDefault("rewriteMs", 0L));
         diagnostics.put("rewrittenQuery", search.query());
@@ -131,7 +175,7 @@ public class PolicyEvidenceService {
         diagnostics.put("districtScope", requestedDistrict == null ? "all" : requestedDistrict);
         diagnostics.put("kbIdCount", scope.kbIds().size());
         diagnostics.put("searchLimit", limit);
-        Bundle bundle = assemble(search.query(), originalQuestion, asOf, search.documents(), limit,
+        Bundle bundle = assemble(search.query(), evidenceQuestion, asOf, search.documents(), limit,
                 requestedDistrict, diagnostics);
         Map<String, Object> finalDiagnostics = new java.util.LinkedHashMap<>(bundle.diagnostics());
         finalDiagnostics.put("retrievalMs", (System.nanoTime() - started) / 1_000_000);
@@ -191,11 +235,16 @@ public class PolicyEvidenceService {
     }
 
     private PolicyHybridRetriever.HybridResult searchDetailedDocs(String query, String originalQuestion, int limit, KbScope scope) {
+        return searchDetailedDocs(query, originalQuestion, originalQuestion, limit, scope);
+    }
+
+    private PolicyHybridRetriever.HybridResult searchDetailedDocs(String query, String originalQuestion,
+                                                                  String keywordQuestion, int limit, KbScope scope) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         SearchRequest request = SearchRequest.builder().query(query)
                 .topK(limit).similarityThreshold(threshold).build();
         var result = store instanceof PolicyHybridRetriever hybrid
-                ? hybrid.hybridSearchDetailed(originalQuestion, request, scope)
+                ? hybrid.hybridSearchDetailed(originalQuestion, keywordQuestion, request, scope)
                 : new PolicyHybridRetriever.HybridResult(store.similaritySearch(request), Map.of());
         return new PolicyHybridRetriever.HybridResult(result.documents() == null ? List.of() : result.documents(),
                 result.diagnostics() == null ? Map.of() : result.diagnostics());
@@ -213,8 +262,9 @@ public class PolicyEvidenceService {
         if (requestedDistrict != null) {
             documents = documents.stream().filter(document -> {
                 Map<String, Object> metadata = document.getMetadata();
-                return !PolicyDistrictScope.isOtherDistrict(requestedDistrict, value(metadata, "region", ""),
-                        value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")));
+                return !PolicyRegionScope.isOtherRegion(requestedDistrict, value(metadata, "region", ""),
+                        value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")),
+                        knownRegions.get());
             }).toList();
         }
         diagnostics.put("afterDistrictCount", documents.size());

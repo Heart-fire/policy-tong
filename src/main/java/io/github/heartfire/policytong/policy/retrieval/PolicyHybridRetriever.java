@@ -19,4 +19,9 @@ public interface PolicyHybridRetriever {
     default HybridResult hybridSearchDetailed(String originalQuestion, SearchRequest request, KbScope scope) {
         return new HybridResult(hybridSearch(originalQuestion, request, scope), Map.of());
     }
+
+    default HybridResult hybridSearchDetailed(String originalQuestion, String keywordQuestion,
+                                              SearchRequest request, KbScope scope) {
+        return hybridSearchDetailed(keywordQuestion, request, scope);
+    }
 }
