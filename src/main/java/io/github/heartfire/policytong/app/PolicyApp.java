@@ -1,22 +1,30 @@
 package io.github.heartfire.policytong.app;
 
 import io.github.heartfire.policytong.policy.agent.AgentStep;
+import io.github.heartfire.policytong.policy.chat.QuickAnswerHistory;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.retrieval.CitationCorrector;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import io.github.heartfire.policytong.policy.retrieval.PolicyResearchService;
+import io.github.heartfire.policytong.policy.retrieval.QuickAnswerQueryRewriter;
 import io.github.heartfire.policytong.prompt.PromptRegistry;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -25,19 +33,22 @@ import java.util.Map;
 public class PolicyApp {
     private static final String QA_PROMPT = "system/qa";
     private static final String RESEARCH_PROMPT = "system/research";
+    private static final String SMALL_TALK_PROMPT = "system/small-talk";
 
     private final ChatModel defaultModel;
     private final ChatMemory chatMemory;
     private final PolicyEvidenceService evidenceService;
     private final PolicyResearchService researchService;
+    private final QuickAnswerQueryRewriter quickAnswerRewriter;
 
     public record StreamEvent(String event, Object data) { }
 
     public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
-                     ChatMemory chatMemory, PolicyEvidenceService evidenceService) {
+                     ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter) {
         this.defaultModel = defaultModel;
         this.chatMemory = chatMemory;
         this.evidenceService = evidenceService;
+        this.quickAnswerRewriter = quickAnswerRewriter;
         this.researchService = new PolicyResearchService(evidenceService, PromptRegistry.text("system/research-plan"));
     }
 
@@ -55,7 +66,7 @@ public class PolicyApp {
         return streamAnswer(question, conversationId, model, memory, options, null);
     }
 
-    /** 指定基准日（为空则按北京时间当天），用于时效问答与评测。 */
+    /** 指定基准日（为空则按服务时区当天），用于时效问答与评测。 */
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
                                           ChatMemory memory, ChatOptions options, LocalDate asOf) {
         return streamAnswer(question, conversationId, model, memory, options, asOf, KbScope.defaultPolicy());
@@ -70,7 +81,39 @@ public class PolicyApp {
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
                                           ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
                                           java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
-        return streamWithEvidence(question, conversationId, model, memory, options, QA_PROMPT, false, asOf, scope, diagnosticsListener);
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
+        return Flux.defer(() -> {
+            var history = QuickAnswerHistory.window(question, memory.get(conversationId));
+            var rewrite = quickAnswerRewriter.rewrite(question, history);
+            var diagnostics = new java.util.LinkedHashMap<String, Object>();
+            diagnostics.put("rewriteMs", rewrite.elapsedMs());
+            diagnostics.put("rewriteTimedOut", "timeout".equals(rewrite.status()));
+            diagnostics.put("rewriteStatus", rewrite.status());
+            diagnostics.put("rewriteModel", rewrite.modelId());
+            Flux<StreamEvent> output;
+            String promptId = QA_PROMPT;
+            if (rewrite.smallTalk()) {
+                output = smallTalkAnswer(question, model, options, history);
+                promptId = SMALL_TALK_PROMPT;
+            } else if (rewrite.needsClarification()) {
+                output = Flux.just(new StreamEvent("sources", List.of()), new StreamEvent(null,
+                        "请补充你想查询的具体政策或办理事项。如果是在追问上一条，请说一下涉及的政策名称或地区。"));
+            } else {
+                var bundle = evidenceService.retrieveQuickAnswer(question, rewrite, asOf == null ? todayDate() : asOf, scope);
+                diagnostics.putAll(bundle.diagnostics());
+                output = answerWithEvidence(question, conversationId, model, memory, options, QA_PROMPT, bundle,
+                        history, rewrite.query());
+            }
+            diagnostics.put("historyRounds", history.size() / 2);
+            if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(diagnostics, promptId));
+            var answer = new StringBuilder();
+            return output.doOnNext(event -> {
+                if (event.event() == null && event.data() != null) answer.append(event.data());
+            }).doOnComplete(() -> {
+                if (!answer.isEmpty()) memory.add(conversationId, List.of(
+                        new UserMessage(question), new AssistantMessage(answer.toString())));
+            });
+        });
     }
 
     /** 深度分析：按证据缺口在已发布知识库内继续查证。 */
@@ -96,7 +139,7 @@ public class PolicyApp {
     public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
                                             ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
                                             java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
-        return streamWithEvidence(question, conversationId, model, memory, options, RESEARCH_PROMPT, true, asOf, scope, diagnosticsListener);
+        return streamResearchWithEvidence(question, conversationId, model, memory, options, asOf, scope, diagnosticsListener);
     }
 
     /** 公文写作：按公文写作 Skill 起草，不强制要求知识库命中证据。 */
@@ -129,13 +172,33 @@ public class PolicyApp {
         });
     }
 
-    private Flux<StreamEvent> streamWithEvidence(String question, String conversationId, ChatModel model,
-                                                 ChatMemory memory, ChatOptions options, String promptId,
-                                                 boolean research, LocalDate asOf, KbScope scope,
-                                                 java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
+    private Flux<StreamEvent> streamResearchWithEvidence(String question, String conversationId, ChatModel model,
+                                                         ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
+                                                         java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         // 重写与检索在工作线程执行。
         return Flux.defer(() -> {
+            var window = QuickAnswerHistory.window(question, memory.get(conversationId));
+            var rewrite = quickAnswerRewriter.rewrite(question, window);
+            if (rewrite.smallTalk()) {
+                if (diagnosticsListener != null) {
+                    var diagnostics = new java.util.LinkedHashMap<String, Object>();
+                    diagnostics.put("rewriteMs", rewrite.elapsedMs());
+                    diagnostics.put("rewriteStatus", rewrite.status());
+                    diagnostics.put("rewriteModel", rewrite.modelId());
+                    diagnostics.put("historyRounds", window.size() / 2);
+                    diagnosticsListener.accept(withPromptVersions(diagnostics, SMALL_TALK_PROMPT));
+                }
+                var answer = new StringBuilder();
+                return smallTalkAnswer(question, model, options, window)
+                        .doOnNext(event -> {
+                            if (event.event() == null && event.data() != null) answer.append(event.data());
+                        })
+                        .doOnComplete(() -> {
+                            if (!answer.isEmpty()) memory.add(conversationId, List.of(
+                                    new UserMessage(question), new AssistantMessage(answer.toString())));
+                        });
+            }
             var history = memory.get(conversationId).stream()
                     .filter(message -> message instanceof org.springframework.ai.chat.messages.UserMessage)
                     .map(org.springframework.ai.chat.messages.Message::getText).toList();
@@ -146,18 +209,14 @@ public class PolicyApp {
                 retrievalInput = "本轮问题：" + question + "\n此前用户补充（仅用于理解本轮问题）：\n" + previous;
             }
             LocalDate requestDate = asOf == null ? todayDate() : asOf;
-            if (!research) {
-                var bundle = evidenceService.retrieveInScope(retrievalInput, requestDate, question, scope);
-                if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(bundle.diagnostics(), promptId));
-                return answerWithEvidence(question, conversationId, model, memory, options, promptId, bundle);
-            }
             return researchService.investigate(retrievalInput, question, requestDate, model, options, scope)
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
                         case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
                         case PolicyResearchService.Result result -> {
-                            if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(result.bundle().diagnostics(), promptId));
-                            yield answerWithEvidence(question, conversationId, model, memory, options, promptId, result.bundle());
+                            if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(result.bundle().diagnostics(), RESEARCH_PROMPT));
+                            yield answerWithEvidence(question, conversationId, model, memory, options, RESEARCH_PROMPT,
+                                    result.bundle(), List.of(), question);
                         }
                     });
         });
@@ -165,7 +224,8 @@ public class PolicyApp {
 
     private Flux<StreamEvent> answerWithEvidence(String question, String conversationId, ChatModel model,
                                                  ChatMemory memory, ChatOptions options, String promptId,
-                                                 PolicyEvidenceService.Bundle bundle) {
+                                                 PolicyEvidenceService.Bundle bundle, List<Message> history,
+                                                 String standaloneQuestion) {
         var sources = bundle.evidence().stream().map(item -> {
             var source = new java.util.LinkedHashMap<String, Object>();
             source.put("id", item.id()); source.put("documentId", item.documentId());
@@ -219,12 +279,20 @@ public class PolicyApp {
                         "unknownLabel", io.github.heartfire.policytong.policy.retrieval.PolicyEffectiveness.Status.UNKNOWN.label())),
                 "answerFormatRule", PromptRegistry.text("rules/answer-format"),
                 "evidence", bundle.context()));
-        ChatClient client = client(model, memory, system);
-        var spec = client.prompt()
-                .system(system)
-                .user(question)
-                .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId));
-        if (options != null) spec = spec.options(options);
+        ChatClient.ChatClientRequestSpec spec;
+        if (research) {
+            spec = client(model, memory, system).prompt().system(system).user(question)
+                    .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId));
+            if (options != null) spec.options(options);
+        } else {
+            var messages = new ArrayList<Message>();
+            messages.add(new SystemMessage(system));
+            messages.addAll(history);
+            String current = question.equals(standaloneQuestion) ? question
+                    : "本轮原话：" + question + "\n消解上下文后的问题：" + standaloneQuestion;
+            messages.add(new UserMessage(current));
+            spec = ChatClient.create(model).prompt(new Prompt(messages, options));
+        }
         Flux<StreamEvent> output = research ? stepEvents.concatWith(sourceEvent) : sourceEvent.concatWith(stepEvents);
         return output.concatWith(streamWithCitationCorrection(spec.stream().content(), bundle.evidence()));
     }
@@ -244,14 +312,32 @@ public class PolicyApp {
         var versions = new java.util.LinkedHashMap<String, String>();
         var ids = new java.util.ArrayList<String>();
         ids.add(promptId);
-        ids.add("dynamic/evidence");
-        if (RESEARCH_PROMPT.equals(promptId)) ids.add("system/research-plan");
-        ids.add("rules/citation");
-        ids.add("rules/effectiveness");
-        ids.add("rules/answer-format");
+        if (SMALL_TALK_PROMPT.equals(promptId)) {
+            ids.add(QuickAnswerQueryRewriter.PROMPT_ID);
+        } else {
+            ids.add("dynamic/evidence");
+            if (RESEARCH_PROMPT.equals(promptId)) ids.add("system/research-plan");
+            if (QA_PROMPT.equals(promptId)) ids.add(QuickAnswerQueryRewriter.PROMPT_ID);
+            ids.add("rules/citation");
+            ids.add("rules/effectiveness");
+            ids.add("rules/answer-format");
+        }
         for (String id : ids) versions.put(id, PromptRegistry.get(id).version());
         merged.put("promptVersions", versions);
         return merged;
+    }
+
+    /** 寒暄与确认类消息：不做证据检索，结合近期对话由模型自然回应。 */
+    private static Flux<StreamEvent> smallTalkAnswer(String question, ChatModel model, ChatOptions options, List<Message> history) {
+        var messages = new ArrayList<Message>();
+        messages.add(new SystemMessage(PromptRegistry.text(SMALL_TALK_PROMPT)));
+        messages.addAll(history);
+        messages.add(new UserMessage(question));
+        var spec = ChatClient.create(model).prompt(new Prompt(messages, options));
+        return Flux.just(new StreamEvent("sources", List.of()))
+                .concatWith(spec.stream().content()
+                        .filter(chunk -> chunk != null && !chunk.isEmpty())
+                        .map(chunk -> new StreamEvent(null, chunk)));
     }
 
     /** 按句缓冲流式输出，对明显引错编号的句子做确定性修正后再下发。 */

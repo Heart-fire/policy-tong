@@ -47,6 +47,9 @@ policy:
     default-admin-password: ${POLICY_AUTH_DEFAULT_ADMIN_PASSWORD:}
   retrieval:
     store: ${POLICY_RETRIEVAL_STORE:pgvector}
+  quick-answer:
+    rewrite-model: ${POLICY_QUICK_ANSWER_REWRITE_MODEL:qwen3.7-flash}
+    rewrite-timeout-ms: ${POLICY_QUICK_ANSWER_REWRITE_TIMEOUT_MS:2000}
   chat-models:
     default-model: ${POLICY_DEFAULT_MODEL:deepseek-flash}
     providers:

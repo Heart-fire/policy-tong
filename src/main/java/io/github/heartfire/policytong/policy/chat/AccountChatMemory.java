@@ -1,5 +1,6 @@
 package io.github.heartfire.policytong.policy.chat;
 
+import io.github.heartfire.policytong.policy.kb.KbScope;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -29,6 +30,12 @@ public final class AccountChatMemory implements ChatMemory {
     public static AccountChatMemory load(PolicyChatRepository repository, UUID userId, String conversationId) {
         return new AccountChatMemory(conversationId,
                 repository.recentMessages(userId, conversationId, 20));
+    }
+
+    public static AccountChatMemory loadQuickAnswer(PolicyChatRepository repository, UUID userId,
+                                                    String conversationId, KbScope scope) {
+        return new AccountChatMemory(conversationId,
+                repository.recentQuickAnswerMessages(userId, conversationId, scope.kbIds()));
     }
 
     @Override public void add(String conversationId, List<Message> messages) {

@@ -51,6 +51,7 @@ public final class PolicyChatRepository {
     public void initializeSchema() throws SQLException, IOException {
         applyMigration(1, "/db/policy-chat/V001__create_chat.sql");
         applyMigration(2, "/db/policy-chat/V002__favorite_collections.sql");
+        applyMigration(3, "/db/policy-chat/V003__quick_answer_scope.sql");
     }
 
     private void applyMigration(int version, String resource) throws SQLException, IOException {
@@ -154,7 +155,7 @@ public final class PolicyChatRepository {
     }
 
     public SavedTurn saveTurn(UUID userId, String conversationId, String mode, String userContent,
-                              String assistantContent, JsonNode sources) {
+                              String assistantContent, JsonNode sources, List<UUID> quickAnswerKbIds) {
         ensureSchema();
         String title = titleOf(userContent);
         String sourcesJson = sources == null ? "[]" : sources.toString();
@@ -192,8 +193,8 @@ public final class PolicyChatRepository {
                 UUID userMessageId = UUID.randomUUID();
                 UUID assistantMessageId = UUID.randomUUID();
                 try (var statement = connection.prepareStatement("""
-                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal)
-                        VALUES(?,?,?,?,?,?,?::jsonb,?)
+                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal,quick_answer_kb_ids)
+                        VALUES(?,?,?,?,?,?,?::jsonb,?,?)
                         """)) {
                     statement.setObject(1, userMessageId);
                     statement.setObject(2, userId);
@@ -203,6 +204,8 @@ public final class PolicyChatRepository {
                     statement.setString(6, userContent == null ? "" : userContent);
                     statement.setString(7, "[]");
                     statement.setInt(8, nextOrdinal);
+                    statement.setArray(9, quickAnswerKbIds == null ? null : connection.createArrayOf("uuid",
+                            quickAnswerKbIds.stream().sorted().toArray(UUID[]::new)));
                     statement.executeUpdate();
                     statement.setObject(1, assistantMessageId);
                     statement.setString(4, "ASSISTANT");
@@ -283,6 +286,34 @@ public final class PolicyChatRepository {
                 while (rs.next()) rows.add(new ChatMessageRow(rs.getString(1), rs.getString(2)));
             }
             return rows;
+        } catch (SQLException e) {
+            throw storageError(e);
+        }
+    }
+
+    public List<ChatMessageRow> recentQuickAnswerMessages(UUID userId, String conversationId, List<UUID> kbIds) {
+        ensureSchema();
+        try (Connection connection = connections.open();
+             var statement = connection.prepareStatement("""
+                     SELECT u.content,a.content FROM policy_chat.t_message a
+                     JOIN policy_chat.t_message u ON u.user_id=a.user_id AND u.conversation_id=a.conversation_id
+                       AND u.ordinal=a.ordinal-1 AND u.role='USER' AND u.mode='qa'
+                     WHERE a.user_id=? AND a.conversation_id=? AND a.role='ASSISTANT' AND a.mode='qa'
+                       AND a.quick_answer_kb_ids=? AND u.quick_answer_kb_ids=a.quick_answer_kb_ids
+                     ORDER BY a.ordinal DESC LIMIT ?
+                     """)) {
+            statement.setObject(1, userId);
+            statement.setString(2, conversationId);
+            statement.setArray(3, connection.createArrayOf("uuid", kbIds.stream().sorted().toArray(UUID[]::new)));
+            statement.setInt(4, QuickAnswerHistory.MAX_ROUNDS);
+            List<ChatMessageRow> rows = new ArrayList<>();
+            try (var rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(new ChatMessageRow("ASSISTANT", rs.getString(2)));
+                    rows.add(new ChatMessageRow("USER", rs.getString(1)));
+                }
+            }
+            return List.copyOf(rows.reversed());
         } catch (SQLException e) {
             throw storageError(e);
         }

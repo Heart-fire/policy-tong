@@ -58,10 +58,15 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
     }
 
     @Override public HybridResult hybridSearchDetailed(String originalQuestion, SearchRequest request, KbScope scope) {
+        return hybridSearchDetailed(originalQuestion, originalQuestion, request, scope);
+    }
+
+    @Override public HybridResult hybridSearchDetailed(String originalQuestion, String keywordQuestion,
+                                                       SearchRequest request, KbScope scope) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         validateRequest(request);
         var diagnostics = new java.util.LinkedHashMap<String, Object>();
-        KeywordQuery keywordQuery = keywords(originalQuestion);
+        KeywordQuery keywordQuery = keywords(keywordQuestion);
         boolean withOriginal = originalQuestion != null && !originalQuestion.isBlank()
                 && (request.getQuery() == null || !request.getQuery().strip().equals(originalQuestion.strip()));
         long hybridStarted = System.nanoTime();
@@ -120,7 +125,7 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
             // 条件、材料等条款可能跨段，保留各段原始片段编号；文号/印发等文件级信息在版头版记，补充命中版本的边界片段。
             // 资金/补贴/条件等问题补充命中条款的相邻条款，避免相邻的金额标准段落漏召回。
             List<Document> expanded = repository.expandSections(profile, ranked, 60,
-                    asksDocumentBoundary(originalQuestion), asksNeighborClauses(originalQuestion));
+                    asksDocumentBoundary(keywordQuestion), asksNeighborClauses(keywordQuestion));
             long expandMs = (System.nanoTime() - tExpand) / 1_000_000;
             diagnostics.put("scopeKbCount", scope.kbIds().size());
             diagnostics.put("hybridMs", hybridMs);
@@ -134,8 +139,8 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
             diagnostics.put("rankedCount", ranked.size());
             diagnostics.put("expandMs", expandMs);
             diagnostics.put("expandedCount", expanded.size());
-            diagnostics.put("boundaryRequested", asksDocumentBoundary(originalQuestion));
-            diagnostics.put("neighborRequested", asksNeighborClauses(originalQuestion));
+            diagnostics.put("boundaryRequested", asksDocumentBoundary(keywordQuestion));
+            diagnostics.put("neighborRequested", asksNeighborClauses(keywordQuestion));
             diagnostics.put("rerank", "disabled");
             return new HybridResult(expanded, diagnostics);
         } catch (SQLException e) {

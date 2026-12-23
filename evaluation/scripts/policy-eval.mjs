@@ -123,13 +123,15 @@ async function runCase(c, cookie) {
     handleEvent()
   }
   const latencyMs = Date.now() - started
-  const citations = (text.match(/[\[［]E\d+/g) || []).length
-  const citationIds = [...new Set([...text.matchAll(/[\[［](E\d+)[\]］]/g)].map((m) => m[1]))]
+  const citations = (text.match(/[\[［【]E\d+/g) || []).length
+  const citationIds = [...new Set([...text.matchAll(/[\[［【](E\d+)[\]］】]/g)].map((m) => m[1]))]
   const sourceIds = new Set((Array.isArray(sources) ? sources : []).map((s) => s.id))
   const invalidCitations = citationIds.filter((id) => !sourceIds.has(id))
   const keywordGroups = c.expectedKeywordGroups || (c.expectedKeywords || []).map((k) => [k])
-  // 去掉 Markdown 强调/行内代码标记，避免 **本区**户籍 这类排版导致关键词漏判
+  // 去掉 Markdown 强调/行内代码标记，并归一化日期中的空白，避免 **本区**户籍、2026 年 12 月 28 日 这类排版导致关键词漏判
   const keywordText = text.replace(/\*\*|__|`/g, '')
+    .replace(/(\d)\s+(?=[年月日号])/g, '$1')
+    .replace(/([年月日])\s+(?=\d)/g, '$1')
   const groupResults = keywordGroups.map((group) => {
     const hitBy = group.find((k) => keywordText.includes(k)) || null
     return { anyOf: group, hit: hitBy !== null, hitBy }

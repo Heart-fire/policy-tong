@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import io.github.heartfire.policytong.policy.auth.AuthFailure;
 import io.github.heartfire.policytong.policy.document.CorpusFiles;
+import io.github.heartfire.policytong.policy.kb.KbScope;
 import org.springframework.ai.chat.memory.ChatMemory;
 
 import java.util.List;
@@ -29,9 +30,20 @@ public final class PolicyChatService {
         return AccountChatMemory.load(repository, userId, conversationId);
     }
 
+    public ChatMemory quickAnswerMemoryFor(UUID userId, String conversationId, KbScope scope) {
+        return AccountChatMemory.loadQuickAnswer(repository, userId, conversationId, scope);
+    }
+
     public PolicyChatRepository.SavedTurn saveTurn(UUID userId, String conversationId, String mode,
                                                    String userContent, String assistantContent, Object sources) {
-        return repository.saveTurn(userId, conversationId, mode, userContent, assistantContent, sourcesNode(sources));
+        return saveTurn(userId, conversationId, mode, userContent, assistantContent, sources, null);
+    }
+
+    public PolicyChatRepository.SavedTurn saveTurn(UUID userId, String conversationId, String mode,
+                                                   String userContent, String assistantContent, Object sources,
+                                                   KbScope quickAnswerScope) {
+        return repository.saveTurn(userId, conversationId, mode, userContent, assistantContent, sourcesNode(sources),
+                quickAnswerScope == null ? null : quickAnswerScope.kbIds());
     }
 
     public PolicyChatRepository.ConversationSummary renameConversation(UUID userId, String conversationId, String title) {
