@@ -115,7 +115,10 @@ public final class PolicyAgentEngine {
                     } catch (RuntimeException error) {
                         if (documents.isEmpty()) throw new IllegalStateException("深度思考模型调用失败：" + safeMessage(error), error);
                         degraded = true;
-                        stopReason = (deadlineNanos - System.nanoTime()) <= 0 ? "time_budget" : "model_error";
+                        // 单次模型调用超时是按剩余预算裁剪的（callTimeout <= remaining < llmTimeout），应归为查证预算耗尽。
+                        boolean timeout = safeMessage(error).contains("超时");
+                        boolean budgetCappedTimeout = timeout && remainingMs < config.llmTimeoutMs();
+                        stopReason = budgetCappedTimeout || (deadlineNanos - System.nanoTime()) <= 0 ? "time_budget" : "model_error";
                         break;
                     }
                     if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
@@ -264,6 +267,7 @@ public final class PolicyAgentEngine {
                 }
                 checkActive(sink);
             }
+            boolean budgetCapped = callTimeoutMs < config.llmTimeoutMs();
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 Future<ChatResponse> future = executor.submit(() -> model.call(prompt));
                 try {
@@ -271,6 +275,7 @@ public final class PolicyAgentEngine {
                 } catch (TimeoutException e) {
                     future.cancel(true);
                     last = new IllegalStateException("模型调用超时");
+                    if (budgetCapped) break;
                 } catch (InterruptedException e) {
                     future.cancel(true);
                     Thread.currentThread().interrupt();
@@ -288,7 +293,7 @@ public final class PolicyAgentEngine {
 
     private static boolean transientError(RuntimeException error) {
         String text = String.valueOf(error).toLowerCase(java.util.Locale.ROOT);
-        for (String marker : List.of("timeout", "timed out", "429", "500", "502", "503", "504", "overloaded", "too many requests", "connection reset")) {
+        for (String marker : List.of("timeout", "timed out", "超时", "429", "500", "502", "503", "504", "overloaded", "too many requests", "connection reset")) {
             if (text.contains(marker)) return true;
         }
         return false;
