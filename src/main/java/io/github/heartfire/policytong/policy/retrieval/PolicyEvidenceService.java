@@ -108,6 +108,26 @@ public class PolicyEvidenceService {
         return PolicyRegionScope.singleRequestedRegion(question, knownRegions.get());
     }
 
+    /** 深度思考 search_knowledge 工具：在授权库范围内混合检索并按请求地区过滤。 */
+    public List<Document> searchForAgent(String query, int limit, KbScope scope, String requestedRegion) {
+        if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
+        List<Document> documents = searchDocuments(query, query, limit, scope);
+        if (requestedRegion == null) return documents;
+        Set<String> known = knownRegions.get();
+        return documents.stream().filter(document -> {
+            Map<String, Object> metadata = document.getMetadata();
+            return !PolicyRegionScope.isOtherRegion(requestedRegion, value(metadata, "region", ""),
+                    value(metadata, "title", ""), organsText(value(metadata, "issuing_organs", "")), known);
+        }).toList();
+    }
+
+    /** 深度思考证据组装：把各工具收集到的资料（含网页来源）统一过滤、去重、编号与裁剪。 */
+    public Bundle assembleAgentEvidence(String query, String currentQuestion, LocalDate asOf, List<Document> documents,
+                                        int limit, String requestedRegion, Map<String, Object> diagnostics) {
+        return assemble(query, currentQuestion, asOf == null ? todayAsOf() : asOf, documents, limit,
+                requestedRegion, diagnostics == null ? new java.util.LinkedHashMap<>() : diagnostics);
+    }
+
     private static final Pattern HISTORICAL_OR_VALIDITY_INTENT =
             Pattern.compile("(?s).*(旧|原政策|原办法|废止|失效|是否有?效|还有效|还能用|以前|此前|过去|当时|过渡|届满|续领|领过).*");
 

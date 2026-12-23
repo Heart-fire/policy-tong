@@ -1,29 +1,31 @@
 package io.github.heartfire.policytong.policy.retrieval;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import io.github.heartfire.policytong.policy.agent.AgentConfig;
 import io.github.heartfire.policytong.policy.agent.AgentStep;
-import io.github.heartfire.policytong.policy.document.CorpusFiles;
+import io.github.heartfire.policytong.policy.agent.AgentTool;
+import io.github.heartfire.policytong.policy.agent.PolicyAgentEngine;
+import io.github.heartfire.policytong.policy.agent.ToolContext;
+import io.github.heartfire.policytong.policy.agent.ToolRegistry;
+import io.github.heartfire.policytong.policy.agent.tools.SearchKnowledgeTool;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.prompt.PromptRegistry;
-import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
-import org.springframework.ai.document.Document;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.FluxSink;
 
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.CancellationException;
-import java.util.stream.Collectors;
+import java.util.Map;
 
-/** 在已发布知识库内按证据缺口补查，最后统一整理引用。 */
-public final class PolicyResearchService {
-    private static final int MAX_ROUNDS = 3;
-    private static final int MAX_QUERY_LENGTH = 200;
+/**
+ * 深度思考：基于 PolicyAgentEngine 执行受控 ReAct 工具循环收集证据，
+ * 最终证据统一交给 PolicyEvidenceService 组装并由 PolicyApp 按研究提示词流式回答。
+ */
+@org.springframework.stereotype.Component
+public class PolicyResearchService {
+    public static final String AGENT_PROMPT = "system/research-agent";
 
     public sealed interface Update permits Step, Result, Trace { }
     public record Step(String stage, int round, int evidenceCount, List<String> addedChunkIds,
@@ -31,14 +33,26 @@ public final class PolicyResearchService {
     public record Result(PolicyEvidenceService.Bundle bundle) implements Update { }
     public record Trace(AgentStep step) implements Update { }
 
-    private record Decision(boolean search, String query) { }
-
     private final PolicyEvidenceService evidenceService;
-    private final String planningSkill;
+    private final ToolRegistry registry;
+    private final PolicyAgentEngine engine;
 
-    public PolicyResearchService(PolicyEvidenceService evidenceService, String planningSkill) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools,
+                                 @org.springframework.beans.factory.annotation.Value("${policy.research.max-iterations:6}") int maxIterations) {
+        this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
+                120_000L, 60_000L, 8_000, 4, 2));
+    }
+
+    private PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools, AgentConfig config) {
         this.evidenceService = evidenceService;
-        this.planningSkill = planningSkill;
+        this.registry = new ToolRegistry(tools);
+        this.engine = new PolicyAgentEngine(config);
+    }
+
+    /** 本地测试/无 Spring 场景：仅注册知识库检索工具。 */
+    public static PolicyResearchService local(PolicyEvidenceService evidenceService) {
+        return new PolicyResearchService(evidenceService, List.of(new SearchKnowledgeTool(evidenceService)), AgentConfig.defaults());
     }
 
     public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
@@ -49,152 +63,27 @@ public final class PolicyResearchService {
     public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
                                     ChatModel model, ChatOptions options, KbScope scope) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
-        return Flux.create(sink -> {
-            var sequence = new java.util.concurrent.atomic.AtomicInteger();
-            int limit = evidenceService.searchLimit();
-            String requestedDistrict = evidenceService.requestedRegion(currentQuestion);
-            checkActive(sink);
-            sink.next(new Step("SEARCHING", 1, 0, List.of(), null, null));
-            sink.next(new Trace(AgentStep.completed(sequence.incrementAndGet(), AgentStep.SKILL,
-                    "beijing-policy-research-plan", "加载技能：深度研究规划", "深度思考",
-                    "按证据缺口在已授权知识库内补查，最多 3 轮", 0L)));
-            long initialSearchStarted = System.nanoTime();
-            AgentStep initialTool = AgentStep.running(sequence.incrementAndGet(), AgentStep.TOOL, "search_knowledge",
-                    "开始调用工具：知识库检索", "query=" + question);
-            sink.next(new Trace(initialTool));
-            var initial = evidenceService.search(question, limit, scope);
-            checkActive(sink);
-            var documents = initial.documents();
-            var bundle = evidenceService.assemble(initial.query(), question, asOf, documents, limit, requestedDistrict);
-            var initialChunks = bundle.evidence().stream().map(PolicyEvidenceService.Evidence::chunkId).toList();
-            sink.next(new Trace(initialTool.completed(
-                    "召回 " + documents.size() + " 条，证据 " + initialChunks.size() + " 条",
-                    elapsedMs(initialSearchStarted))));
-            sink.next(new Step("ROUND_RESULT", 1, initialChunks.size(), initialChunks, null, null));
-
-            var attempted = new LinkedHashSet<String>();
-            attempted.add(initial.query());
-            int round = 1;
-            int added = bundle.evidence().size();
-            String outcome = "LIMIT_REACHED";
-            while (round < MAX_ROUNDS) {
-                checkActive(sink);
-                long planStarted = System.nanoTime();
-                AgentStep planStep = AgentStep.running(sequence.incrementAndGet(), AgentStep.SKILL,
-                        "beijing-policy-research-plan", "开始调用技能：证据缺口规划",
-                        "已检索 " + attempted.size() + " 个检索词，当前证据 " + bundle.evidence().size() + " 条");
-                sink.next(new Trace(planStep));
-                var decision = decide(question, bundle, attempted, added, model, options);
-                checkActive(sink);
-                if (decision == null) {
-                    sink.next(new Trace(planStep.completed("规划不可用，按现有证据整理", elapsedMs(planStarted))));
-                    outcome = "PLAN_UNAVAILABLE";
-                    break;
-                }
-                if (!decision.search()) {
-                    sink.next(new Trace(planStep.completed("证据已足够，进入回答生成", elapsedMs(planStarted))));
-                    outcome = "REVIEW_COMPLETE";
-                    break;
-                }
-                var nextQuery = decision.query();
-                if (queryKey(question).equals(queryKey(nextQuery))
-                        || attempted.stream().anyMatch(previous -> queryKey(previous).equals(queryKey(nextQuery)))) {
-                    sink.next(new Trace(planStep.completed("检索词重复，停止补查", elapsedMs(planStarted))));
-                    outcome = "REPEATED_QUERY";
-                    break;
-                }
-                sink.next(new Trace(planStep.completed("决定补查：" + nextQuery, elapsedMs(planStarted))));
-
-                attempted.add(nextQuery);
-                round++;
-                sink.next(new Step("SEARCHING", round, bundle.evidence().size(), List.of(), nextQuery, null));
-                long searchStarted = System.nanoTime();
-                AgentStep toolStep = AgentStep.running(sequence.incrementAndGet(), AgentStep.TOOL, "search_knowledge",
-                        "开始调用工具：知识库检索", "query=" + nextQuery);
-                sink.next(new Trace(toolStep));
-                List<Document> additional;
-                try {
-                    additional = evidenceService.searchDocuments(nextQuery, nextQuery, limit, scope);
-                } catch (CancellationException e) {
-                    throw e;
-                } catch (RuntimeException e) {
-                    sink.next(new Trace(toolStep.failed("检索失败", elapsedMs(searchStarted))));
-                    checkActive(sink);
-                    outcome = "SEARCH_FAILED";
-                    break;
-                }
-                checkActive(sink);
-                var merged = merge(additional, documents);
-                var candidate = evidenceService.assemble(initial.query(), question, asOf, merged, limit, requestedDistrict);
-                var existingChunks = bundle.evidence().stream().map(PolicyEvidenceService.Evidence::chunkId)
-                        .collect(Collectors.toSet());
-                var addedChunks = candidate.evidence().stream().map(PolicyEvidenceService.Evidence::chunkId)
-                        .filter(chunkId -> !existingChunks.contains(chunkId)).toList();
-                added = addedChunks.size();
-                if (added > 0) {
-                    documents = merged;
-                    bundle = candidate;
-                }
-                sink.next(new Trace(toolStep.completed(
-                        "新增证据 " + addedChunks.size() + " 条，当前证据 " + bundle.evidence().size() + " 条",
-                        elapsedMs(searchStarted))));
-                sink.next(new Step("ROUND_RESULT", round, bundle.evidence().size(), addedChunks, null, null));
-            }
-            checkActive(sink);
-            sink.next(new Step("FINISHED", round, bundle.evidence().size(), List.of(), null, outcome));
-            sink.next(new Result(bundle));
-            sink.complete();
-        });
-    }
-
-    private Decision decide(String question, PolicyEvidenceService.Bundle bundle, LinkedHashSet<String> attempted,
-                            int lastAdded, ChatModel model, ChatOptions options) {
-        String prompt = PromptRegistry.render("dynamic/research-plan", java.util.Map.of(
-                "question", question,
-                "attempted", String.join("；", attempted),
-                "lastAdded", String.valueOf(lastAdded),
-                "evidence", bundle.context()));
-        try {
-            var request = ChatClient.create(model).prompt().system(planningSkill).user(prompt);
-            if (options != null) request = request.options(options);
-            var response = request.call().content();
-            if (response == null) return null;
-            String json = response.strip();
-            if (json.startsWith("```") && json.endsWith("```") && json.contains("\n")) {
-                json = json.substring(json.indexOf('\n') + 1, json.length() - 3).strip();
-            }
-            var decision = CorpusFiles.JSON.readTree(json);
-            if (decision == null || !decision.isObject()) return null;
-            String action = decision.path("action").asText();
-            if ("answer".equals(action)) return new Decision(false, null);
-            if (!"search".equals(action) || !decision.path("query").isTextual()) return null;
-            String query = decision.path("query").asText().replaceAll("\\s+", " ").strip();
-            if (query.length() > MAX_QUERY_LENGTH || queryKey(query).isEmpty()) return null;
-            return new Decision(true, query);
-        } catch (CancellationException e) {
-            throw e;
-        } catch (JsonProcessingException | RuntimeException e) {
-            return null;
-        }
-    }
-
-    private static long elapsedMs(long startedNanos) {
-        return Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000);
-    }
-
-    private static String queryKey(String query) {
-        return query.toLowerCase(Locale.ROOT).replaceAll("[\\s\\p{P}\\u3000]+", "");
-    }
-
-    private static List<Document> merge(List<Document> additional, List<Document> existing) {
-        var unique = new LinkedHashMap<String, Document>();
-        // 补查命中优先进入证据预算，原有片段继续参与联合时效判断。
-        additional.forEach(document -> unique.putIfAbsent(document.getId(), document));
-        existing.forEach(document -> unique.putIfAbsent(document.getId(), document));
-        return List.copyOf(unique.values());
-    }
-
-    private static void checkActive(FluxSink<?> sink) {
-        if (sink.isCancelled() || Thread.currentThread().isInterrupted()) throw new CancellationException();
+        String requestedRegion = evidenceService.requestedRegion(currentQuestion);
+        LocalDate requestDate = asOf == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : asOf;
+        String systemPrompt = PromptRegistry.render(AGENT_PROMPT, Map.of("asOf", requestDate.toString()));
+        var context = new ToolContext(scope, requestDate, currentQuestion, requestedRegion);
+        return engine.run(systemPrompt, question, List.<Message>of(), model, options, registry, context)
+                .concatMap(event -> switch (event) {
+                    case PolicyAgentEngine.ToolStart start -> Flux.just(new Trace(start.step()));
+                    case PolicyAgentEngine.ToolEnd end -> Flux.just(new Trace(end.step()));
+                    case PolicyAgentEngine.Finished finished -> {
+                        Map<String, Object> diagnostics = new LinkedHashMap<>();
+                        diagnostics.put("agentRounds", finished.stats().rounds());
+                        diagnostics.put("agentLlmCalls", finished.stats().llmCalls());
+                        diagnostics.put("agentToolCalls", finished.stats().toolCalls());
+                        diagnostics.put("agentFailedToolCalls", finished.stats().failedToolCalls());
+                        diagnostics.put("agentDuplicateCalls", finished.stats().duplicateCalls());
+                        diagnostics.put("agentDegraded", finished.stats().degraded());
+                        diagnostics.put("agentStopReason", finished.stats().stopReason());
+                        var bundle = evidenceService.assembleAgentEvidence(question, currentQuestion, requestDate,
+                                finished.documents(), evidenceService.searchLimit(), requestedRegion, diagnostics);
+                        yield Flux.just(new Result(bundle));
+                    }
+                });
     }
 }
