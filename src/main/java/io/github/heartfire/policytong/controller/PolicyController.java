@@ -214,8 +214,9 @@ public class PolicyController {
                         timings, null);
             }
             if (userId != null) {
+                int elapsedMs = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (System.nanoTime() - startedAtNanos) / 1_000_000));
                 var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get(),
-                        quickAnswer ? kbScope : null);
+                        quickAnswer ? kbScope : null, elapsedMs);
                 if (stepRepository != null && saved != null && saved.assistantMessageId() != null) {
                     try {
                         stepRepository.attachToMessage(context.runId(), UUID.fromString(saved.assistantMessageId()));

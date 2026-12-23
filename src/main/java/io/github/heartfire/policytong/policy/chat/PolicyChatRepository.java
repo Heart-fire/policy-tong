@@ -25,8 +25,9 @@ public final class PolicyChatRepository {
 
     public record ConversationSummary(String id, String title, String mode, String createdAt, String updatedAt) { }
     public record MessageView(String id, String role, String mode, String content, JsonNode sources, int ordinal,
-                              String createdAt, List<Map<String, Object>> steps) { }
-    private record MessageRow(String id, String role, String mode, String content, JsonNode sources, int ordinal, String createdAt) { }
+                              String createdAt, List<Map<String, Object>> steps, Integer elapsedMs) { }
+    private record MessageRow(String id, String role, String mode, String content, JsonNode sources, int ordinal,
+                              String createdAt, Integer elapsedMs) { }
     public record ConversationDetail(ConversationSummary conversation, List<MessageView> messages) { }
     public record SavedTurn(String conversationId, String title, String userMessageId, String assistantMessageId) { }
     public record FavoriteSummary(String id, String title, String mode, String conversationId, String preview,
@@ -55,6 +56,7 @@ public final class PolicyChatRepository {
         applyMigration(1, "/db/policy-chat/V001__create_chat.sql");
         applyMigration(2, "/db/policy-chat/V002__favorite_collections.sql");
         applyMigration(3, "/db/policy-chat/V003__quick_answer_scope.sql");
+        applyMigration(4, "/db/policy-chat/V004__message_elapsed_ms.sql");
     }
 
     private void applyMigration(int version, String resource) throws SQLException, IOException {
@@ -134,18 +136,20 @@ public final class PolicyChatRepository {
             if (summary == null) return Optional.empty();
             List<MessageRow> rows = new ArrayList<>();
             try (var statement = connection.prepareStatement("""
-                    SELECT id,role,mode,content,sources,ordinal,created_at FROM policy_chat.t_message
+                    SELECT id,role,mode,content,sources,ordinal,created_at,elapsed_ms FROM policy_chat.t_message
                     WHERE user_id=? AND conversation_id=? ORDER BY ordinal, id
                     """)) {
                 statement.setObject(1, userId);
                 statement.setString(2, conversationId);
                 try (var rs = statement.executeQuery()) {
                     while (rs.next()) {
+                        int elapsed = rs.getInt("elapsed_ms");
+                        Integer elapsedMs = rs.wasNull() ? null : elapsed;
                         rows.add(new MessageRow(
                                 rs.getObject("id", UUID.class).toString(),
                                 rs.getString("role"), rs.getString("mode"), rs.getString("content"),
                                 CorpusFiles.JSON.readTree(rs.getString("sources")),
-                                rs.getInt("ordinal"), instant(rs, "created_at")));
+                                rs.getInt("ordinal"), instant(rs, "created_at"), elapsedMs));
                     }
                 }
             } catch (IOException e) {
@@ -154,7 +158,7 @@ public final class PolicyChatRepository {
             List<MessageView> messages = new ArrayList<>();
             for (MessageRow row : rows) {
                 messages.add(new MessageView(row.id(), row.role(), row.mode(), row.content(), row.sources(),
-                        row.ordinal(), row.createdAt(), loadSteps(connection, row.id())));
+                        row.ordinal(), row.createdAt(), loadSteps(connection, row.id()), row.elapsedMs()));
             }
             return Optional.of(new ConversationDetail(summary, List.copyOf(messages)));
         } catch (SQLException e) {
@@ -204,6 +208,12 @@ public final class PolicyChatRepository {
 
     public SavedTurn saveTurn(UUID userId, String conversationId, String mode, String userContent,
                               String assistantContent, JsonNode sources, List<UUID> quickAnswerKbIds) {
+        return saveTurn(userId, conversationId, mode, userContent, assistantContent, sources, quickAnswerKbIds, null);
+    }
+
+    public SavedTurn saveTurn(UUID userId, String conversationId, String mode, String userContent,
+                              String assistantContent, JsonNode sources, List<UUID> quickAnswerKbIds,
+                              Integer elapsedMs) {
         ensureSchema();
         String title = titleOf(userContent);
         String sourcesJson = sources == null ? "[]" : sources.toString();
@@ -241,8 +251,8 @@ public final class PolicyChatRepository {
                 UUID userMessageId = UUID.randomUUID();
                 UUID assistantMessageId = UUID.randomUUID();
                 try (var statement = connection.prepareStatement("""
-                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal,quick_answer_kb_ids)
-                        VALUES(?,?,?,?,?,?,?::jsonb,?,?)
+                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal,quick_answer_kb_ids,elapsed_ms)
+                        VALUES(?,?,?,?,?,?,?::jsonb,?,?,?)
                         """)) {
                     statement.setObject(1, userMessageId);
                     statement.setObject(2, userId);
@@ -254,12 +264,15 @@ public final class PolicyChatRepository {
                     statement.setInt(8, nextOrdinal);
                     statement.setArray(9, quickAnswerKbIds == null ? null : connection.createArrayOf("uuid",
                             quickAnswerKbIds.stream().sorted().toArray(UUID[]::new)));
+                    statement.setNull(10, java.sql.Types.INTEGER);
                     statement.executeUpdate();
                     statement.setObject(1, assistantMessageId);
                     statement.setString(4, "ASSISTANT");
                     statement.setString(6, assistantContent == null ? "" : assistantContent);
                     statement.setString(7, sourcesJson);
                     statement.setInt(8, nextOrdinal + 1);
+                    if (elapsedMs == null) statement.setNull(10, java.sql.Types.INTEGER);
+                    else statement.setInt(10, Math.max(0, elapsedMs));
                     statement.executeUpdate();
                 }
                 connection.commit();
