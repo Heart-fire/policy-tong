@@ -283,6 +283,7 @@
             <template v-else>
               <ResearchProgress
                 v-if="msg.researchSteps?.length || msg.steps?.length"
+                :mode="msg.mode"
                 :steps="msg.researchSteps || []"
                 :agent-steps="msg.steps || []"
                 :finished="msg.finished"

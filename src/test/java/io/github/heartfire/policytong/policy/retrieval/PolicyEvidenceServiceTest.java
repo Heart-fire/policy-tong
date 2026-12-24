@@ -72,7 +72,7 @@ class PolicyEvidenceServiceTest {
         String context = service.retrieve("办理需要哪些材料", DAY).context();
 
         assertTrue(context.contains("时效标注（截至 2026-12-16） 尚未施行（依据：实施日期 2026-12-28）"));
-        assertTrue(context.contains("时效标注（截至 2026-12-16） 库内未收录明确时效信息（依据：未收录实施日期或废止日期）"));
+        assertTrue(context.contains("时效标注（截至 2026-12-16） 资料未收录施行或废止日期（依据：未收录实施日期或废止日期）"));
     }
 
     @Test void unparseableDateFallsBackToUnknownInsteadOfThrowing() {
