@@ -40,16 +40,7 @@
   const { homePath } = useCommon()
 
   const backHome = () => {
-    const targetHomePath = homePath.value || '/'
-
-    if (!userStore.isLogin) {
-      router.push({
-        name: 'Login',
-        query: { redirect: targetHomePath }
-      })
-      return
-    }
-
-    router.push(targetHomePath)
+    // 统一交给路由守卫按后端 Cookie 会话恢复/鉴权，避免本地 isLogin 残留误跳登录页。
+    router.push(homePath.value || '/')
   }
 </script>

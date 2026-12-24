@@ -151,8 +151,8 @@ async function handleRouteGuard(
     NProgress.start()
   }
 
-  // 1. 检查登录状态
-  if (!handleLoginStatus(to, userStore, next)) {
+  // 1. 检查登录状态（可复用同源 Cookie 会话）
+  if (!(await handleLoginStatus(to, userStore, next))) {
     return
   }
 
@@ -201,18 +201,33 @@ async function handleRouteGuard(
  * 处理登录状态
  * @returns true 表示可以继续，false 表示已处理跳转
  */
-function handleLoginStatus(
+async function handleLoginStatus(
   to: RouteLocationNormalized,
   userStore: ReturnType<typeof useUserStore>,
   next: NavigationGuardNext
-): boolean {
-  // 已登录或访问登录页或静态路由，直接放行
-  if (userStore.isLogin || to.path === RoutesAlias.Login || isStaticRoute(to.path)) {
+): Promise<boolean> {
+  // 登录页与静态路由无需鉴权
+  if (to.path === RoutesAlias.Login || isStaticRoute(to.path)) {
+    return true
+  }
+  // 动态路由已初始化后，后续菜单切换复用内存登录态，避免每次点击都请求 /me。
+  if (userStore.isLogin && routeRegistry?.isRegistered()) {
     return true
   }
 
-  // 未登录且访问需要权限的页面，跳转到登录页并携带 redirect 参数
-  userStore.logOut()
+  // 页面首次加载（包括 localStorage 里残留 isLogin=true 但 Cookie 已失效）统一以后端会话为准，
+  // 这样问答页同源登录的管理员 Cookie 可直接进入后台，过期会话也会立即清理。
+  try {
+    const info = await fetchGetUserInfo()
+    userStore.setUserInfo(info)
+    userStore.setToken('session')
+    userStore.setLoginStatus(true)
+    return true
+  } catch {
+    // 会话不存在/已过期/非管理员 → 清理本地状态并跳转登录
+  }
+
+  userStore.logOut(false)
   next({
     name: 'Login',
     query: { redirect: to.fullPath }
