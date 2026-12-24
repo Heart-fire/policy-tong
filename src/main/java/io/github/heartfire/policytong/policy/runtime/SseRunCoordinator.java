@@ -282,6 +282,7 @@ public final class SseRunCoordinator {
             } else {
                 outcome = "FAILED";
                 context.failureReason.compareAndSet(null, e.getClass().getSimpleName());
+                if (metrics != null) metrics.recordFailure(e);
                 log.warn("运行 {} 失败 stage={} outcome=FAILED：{}", context.lease.runId(), context.stage(), describeFailure(e));
                 try { context.emit(null, json(Map.of("type", "error", "message", "本次处理失败，请稍后重试。"))); }
                 catch (RuntimeException ignored) { }
@@ -345,6 +346,9 @@ public final class SseRunCoordinator {
         }
         public String stage() {
             return attributes.getOrDefault("stage", "unknown");
+        }
+        public String attribute(String key) {
+            return key == null ? null : attributes.get(key);
         }
         /** 当前运行剩余总预算毫秒；预算未知时返回 0 表示未知。 */
         public long remainingMillis() {

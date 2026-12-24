@@ -13,6 +13,7 @@ import io.github.heartfire.policytong.policy.kb.KbAccessService;
 import io.github.heartfire.policytong.policy.kb.KbException;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.kb.QaMetricsRepository;
+import io.github.heartfire.policytong.policy.observability.RunMetricsRecorder;
 import io.github.heartfire.policytong.policy.runtime.SseRunCoordinator;
 import io.github.heartfire.policytong.security.guard.InputGuard;
 import jakarta.servlet.http.HttpServletRequest;
@@ -68,6 +69,7 @@ public class PolicyController {
     private final QaMetricsRepository metricsRepository;
     private final AgentStepRepository stepRepository;
     private final PublicAiRateLimiter rateLimiter;
+    private final RunMetricsRecorder runMetrics;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
     private final GuestChatMemory guestQuickAnswerMemory = new GuestChatMemory();
 
@@ -75,7 +77,7 @@ public class PolicyController {
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard) {
-        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null, null);
+        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null, null, null);
     }
 
     @Autowired
@@ -85,7 +87,8 @@ public class PolicyController {
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard,
                             KbAccessService kbAccess, QaMetricsRepository metricsRepository,
                             AgentStepRepository stepRepository,
-                            PublicAiRateLimiter rateLimiter) {
+                            PublicAiRateLimiter rateLimiter,
+                            RunMetricsRecorder runMetrics) {
         this.policyApp = policyApp; this.runs = runs;
         this.modelRegistry = modelRegistry; this.writingTypeCatalog = writingTypeCatalog;
         this.chatService = chatService; this.guard = guard.getIfAvailable();
@@ -93,6 +96,7 @@ public class PolicyController {
         this.metricsRepository = metricsRepository;
         this.stepRepository = stepRepository;
         this.rateLimiter = rateLimiter;
+        this.runMetrics = runMetrics;
     }
 
     @GetMapping("/models")
@@ -196,6 +200,12 @@ public class PolicyController {
                             @SuppressWarnings("unchecked") Map<String, Object> stepMap = (Map<String, Object>) step;
                             stepRepository.upsert(context.runId(), rawChatId, userId, mode, stepMap);
                         }
+                        if (runMetrics != null && "FAILED".equals(String.valueOf(step.get("status")))) {
+                            Object toolName = step.get("name");
+                            Object summary = step.get("outputSummary");
+                            runMetrics.recordToolFailure(toolName == null ? "unknown" : toolName.toString(),
+                                    summary == null ? "" : summary.toString());
+                        }
                     } else if (event.event() == null && event.data() != null) {
                         String chunk = event.data().toString();
                         answer.append(chunk);
@@ -214,11 +224,9 @@ public class PolicyController {
                 context.failureReason(e.reason());
                 context.attribute("outputChars", String.valueOf(outputChars.get()));
                 context.attribute("stage", "generation");
-                if (!"writing".equals(mode)) {
-                    emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
-                            startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
-                            timings, e.reason());
-                }
+                emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
+                        startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
+                        timings, e.reason());
                 // 超时的半截回答也写入历史，刷新或重新打开会话后仍能看到已生成内容。
                 try {
                     persistTurn(context, userId, rawChatId, mode, message, answer, sourcesRef, quickAnswer, kbScope, startedAtNanos);
@@ -229,11 +237,9 @@ public class PolicyController {
             }
             context.checkActive();
             context.attribute("stage", "persistence");
-            if (!"writing".equals(mode)) {
-                emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
-                        startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
-                        timings, null);
-            }
+            emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
+                    startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
+                    timings, null);
             persistTurn(context, userId, rawChatId, mode, message, answer, sourcesRef, quickAnswer, kbScope, startedAtNanos);
             return "COMPLETED";
         });
@@ -312,6 +318,11 @@ public class PolicyController {
             metrics.put("lastTextAtMs", lastTextAt);
             metrics.put("tailMs", tailMs);
             metrics.put("failureReason", failureReason);
+            String queueWaitRaw = context.attribute("queueWaitMs");
+            if (queueWaitRaw != null && !queueWaitRaw.isBlank()) {
+                try { metrics.put("queueWaitMs", Long.parseLong(queueWaitRaw)); }
+                catch (NumberFormatException ignored) { }
+            }
             metrics.put("sourceCount", sourceCount);
             metrics.put("citationCount", citationCount);
             metrics.put("estimatedInputTokens", estimatedInput);
