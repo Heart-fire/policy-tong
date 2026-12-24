@@ -3,13 +3,14 @@ spring:
     url: ${DB_URL}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
-#  Redis 配置已注释（微信云暂时不部署 Redis RDB，线上改用纯 PostgreSQL 对话记忆）
-#  data:
-#    redis:
-#      host: ${REDIS_HOST}
-#      port: ${REDIS_PORT:6379}
-#      password: ${REDIS_PASSWORD:}
-#      timeout: 3000ms
+  # 运行控制（并发名额/有界排队）、公网限流与登录会话均依赖 Redis，生产环境必须提供。
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 3000ms
+      connect-timeout: 2s
   ai:
     dashscope:
       api-key: ${DASHSCOPE_API_KEY}
@@ -24,6 +25,12 @@ spring:
       chat:
         options:
           model: ${DEEPSEEK_MODEL:deepseek-chat}
+
+policy:
+  access:
+    # prod profile 面向公网部署，默认启用频率限流；内网部署可用 POLICY_ACCESS_MODE=internal 覆盖。
+    mode: ${POLICY_ACCESS_MODE:public}
+    trusted-proxies: ${POLICY_TRUSTED_PROXIES:}
 
 mybatis-plus:
   configuration:
