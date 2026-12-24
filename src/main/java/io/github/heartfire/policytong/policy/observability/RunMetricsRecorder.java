@@ -58,6 +58,15 @@ public final class RunMetricsRecorder {
         }
     }
 
+    /** 记录上游模型共享额度/限流/鉴权失败分类。 */
+    public void recordModelFailure(String category) {
+        try {
+            increment("failures:model_" + safe(category, 32), 1);
+        } catch (RuntimeException e) {
+            log.warn("run.metrics.redis_failed reason={}", e.getClass().getSimpleName());
+        }
+    }
+
     /** 记录工具步骤失败：所有失败计入 tool:failures:<tool>，超时继续按类别计入 failures:<category>。 */
     public void recordToolFailure(String toolName, String summary) {
         String tool = safe(toolName, 80);

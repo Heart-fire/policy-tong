@@ -46,6 +46,9 @@
 | `CONVERSATION_BUSY` | 同一会话已有请求在排队或运行 | - |
 | `CAPACITY_REACHED` | 本地线程池拒绝（常为线程池配置小于全局并发） | - |
 | `RUNTIME_UNAVAILABLE` | Redis 或运行控制不可用 | - |
+| `MODEL_QUOTA_EXHAUSTED` | 模型共享额度确认耗尽/冷却中，请求不会调用上游模型 | `retryAfterSeconds`（冷却剩余秒数） |
+| `MODEL_RATE_LIMITED` | 上游短期限流（429 非额度标记） | `retryAfterSeconds`（优先取 Retry-After） |
+| `MODEL_AUTH_FAILED` | 上游 API Key/权限/配置异常 | - |
 
 运行治理配置与完整流程图见 [15 限流、有界排队与超时治理](15-限流排队与超时治理.md)。
 

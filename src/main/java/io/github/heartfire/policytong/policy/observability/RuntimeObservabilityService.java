@@ -3,13 +3,18 @@ package io.github.heartfire.policytong.policy.observability;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
 import io.github.heartfire.policytong.policy.runtime.RedisRunGate;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /** 运行态快照：当前运行/排队数量与 Hikari 连接池指标；读失败不阻断管理接口。 */
 @Component
@@ -31,8 +36,27 @@ public final class RuntimeObservabilityService {
         out.put("maxConcurrentRuns", gate.maxRuns());
         out.put("maxQueuedRuns", gate.maxQueuedRuns());
         out.put("hikari", hikariSnapshot());
+        out.put("modelCooldowns", modelCooldowns());
         out.put("collectedAt", Instant.now().toString());
         return out;
+    }
+
+    private List<Map<String, Object>> modelCooldowns() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        try (Cursor<String> cursor = redis.scan(ScanOptions.scanOptions()
+                .match("policy:model:cooldown:*").count(50).build())) {
+            while (cursor.hasNext()) {
+                String key = cursor.next();
+                String reason = redis.opsForValue().get(key);
+                Long ttl = redis.getExpire(key, TimeUnit.SECONDS);
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("model", key.substring("policy:model:cooldown:".length()));
+                row.put("reason", reason == null ? "" : reason);
+                row.put("retryAfterSeconds", ttl == null || ttl < 0 ? 0 : ttl);
+                rows.add(row);
+            }
+        } catch (RuntimeException ignored) { }
+        return rows;
     }
 
     private long zcard(String key) {

@@ -13,6 +13,7 @@ import io.github.heartfire.policytong.policy.kb.KbAccessService;
 import io.github.heartfire.policytong.policy.kb.KbException;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.kb.QaMetricsRepository;
+import io.github.heartfire.policytong.policy.model.ModelQuotaGuard;
 import io.github.heartfire.policytong.policy.observability.RunMetricsRecorder;
 import io.github.heartfire.policytong.policy.runtime.SseRunCoordinator;
 import io.github.heartfire.policytong.security.guard.InputGuard;
@@ -70,6 +71,7 @@ public class PolicyController {
     private final AgentStepRepository stepRepository;
     private final PublicAiRateLimiter rateLimiter;
     private final RunMetricsRecorder runMetrics;
+    private final ModelQuotaGuard modelQuotaGuard;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
     private final GuestChatMemory guestQuickAnswerMemory = new GuestChatMemory();
 
@@ -77,7 +79,7 @@ public class PolicyController {
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard) {
-        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null, null, null);
+        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null, null, null, null);
     }
 
     @Autowired
@@ -88,7 +90,8 @@ public class PolicyController {
                             KbAccessService kbAccess, QaMetricsRepository metricsRepository,
                             AgentStepRepository stepRepository,
                             PublicAiRateLimiter rateLimiter,
-                            RunMetricsRecorder runMetrics) {
+                            RunMetricsRecorder runMetrics,
+                            ModelQuotaGuard modelQuotaGuard) {
         this.policyApp = policyApp; this.runs = runs;
         this.modelRegistry = modelRegistry; this.writingTypeCatalog = writingTypeCatalog;
         this.chatService = chatService; this.guard = guard.getIfAvailable();
@@ -97,6 +100,7 @@ public class PolicyController {
         this.stepRepository = stepRepository;
         this.rateLimiter = rateLimiter;
         this.runMetrics = runMetrics;
+        this.modelQuotaGuard = modelQuotaGuard;
     }
 
     @GetMapping("/models")
@@ -171,6 +175,14 @@ public class PolicyController {
                 return runs.rejectNow(decision.code(), decision.message(), extra);
             }
         }
+        if (modelQuotaGuard != null) {
+            var quotaBlocked = modelQuotaGuard.precheck(selected.id());
+            if (quotaBlocked != null) {
+                Map<String, Object> extra = quotaBlocked.retryAfterSeconds() > 0
+                        ? Map.of("retryAfterSeconds", quotaBlocked.retryAfterSeconds()) : null;
+                return runs.rejectNow(quotaBlocked.code(), quotaBlocked.userMessage(), extra);
+            }
+        }
         var attributes = new HashMap<String, String>();
         attributes.put("mode", mode);
         attributes.put("model", selected.id());
@@ -188,7 +200,11 @@ public class PolicyController {
             var timings = new RunTimings();
             context.attribute("stage", "quick".equals(mode) || "qa".equals(mode) ? "rewrite" : "research");
             try {
-                producer.apply(memory).doOnNext(event -> {
+                Flux<PolicyApp.StreamEvent> stream = Flux.defer(() -> producer.apply(memory));
+                if (modelQuotaGuard != null) {
+                    stream = stream.onErrorMap(error -> modelQuotaGuard.classify(selected.id(), error));
+                }
+                stream.doOnNext(event -> {
                     context.emit(event.event(), event.data());
                     long now = System.nanoTime();
                     if ("sources".equals(event.event()) && event.data() instanceof List<?> list) {

@@ -231,6 +231,27 @@ public class AdminService {
         if (broken > 0) {
             alerts.add(alert("WARN", "DB_CONNECTION_BROKEN", "累计出现客户端观察到的数据库连接中断 " + broken + " 次"));
         }
+        long modelQuota = number(raw.get("failures:model_quota_exhausted"));
+        long modelAuth = number(raw.get("failures:model_auth_failed"));
+        if (modelQuota > 0 || modelAuth > 0) {
+            alerts.add(alert("WARN", "MODEL_QUOTA_OR_AUTH",
+                    "模型共享额度耗尽 " + modelQuota + " 次，模型鉴权/配置异常 " + modelAuth + " 次"));
+        }
+        long modelRate = number(raw.get("failures:model_rate_limited"));
+        if (modelRate > 0) {
+            alerts.add(alert("INFO", "MODEL_RATE_LIMITED", "上游模型短期限流累计 " + modelRate + " 次"));
+        }
+        Object cooldowns = runtime.get("modelCooldowns");
+        if (cooldowns instanceof List<?> list && !list.isEmpty()) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> row) {
+                    Object model = row.get("model");
+                    Object ttl = row.get("retryAfterSeconds");
+                    alerts.add(alert("WARN", "MODEL_COOLDOWN",
+                            "模型 " + model + " 共享额度冷却中，预计 " + ttl + " 秒后恢复"));
+                }
+            }
+        }
         return alerts;
     }
 

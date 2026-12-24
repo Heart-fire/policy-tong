@@ -2,6 +2,7 @@ package io.github.heartfire.policytong.policy.runtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
+import io.github.heartfire.policytong.policy.model.ModelCallException;
 import io.github.heartfire.policytong.policy.observability.RunMetricsRecorder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -281,10 +282,17 @@ public final class SseRunCoordinator {
                 outcome = context.cancelReason.get();
             } else {
                 outcome = "FAILED";
-                context.failureReason.compareAndSet(null, e.getClass().getSimpleName());
+                Map<String, Object> errorPayload;
+                if (e instanceof ModelCallException modelError) {
+                    context.failureReason.compareAndSet(null, modelError.code());
+                    errorPayload = modelError.toSseError();
+                } else {
+                    context.failureReason.compareAndSet(null, e.getClass().getSimpleName());
+                    errorPayload = Map.of("type", "error", "message", "本次处理失败，请稍后重试。");
+                }
                 if (metrics != null) metrics.recordFailure(e);
                 log.warn("运行 {} 失败 stage={} outcome=FAILED：{}", context.lease.runId(), context.stage(), describeFailure(e));
-                try { context.emit(null, json(Map.of("type", "error", "message", "本次处理失败，请稍后重试。"))); }
+                try { context.emit(null, json(errorPayload)); }
                 catch (RuntimeException ignored) { }
             }
         } finally {

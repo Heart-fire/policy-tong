@@ -273,13 +273,19 @@
     QUEUE_EXPIRED: '排队失效',
     CONVERSATION_BUSY: '会话正在处理',
     CAPACITY_REACHED: '线程池拒绝',
-    RUNTIME_UNAVAILABLE: '运行控制不可用'
+    RUNTIME_UNAVAILABLE: '运行控制不可用',
+    MODEL_QUOTA_EXHAUSTED: '模型共享额度耗尽',
+    MODEL_RATE_LIMITED: '模型短期限流',
+    MODEL_AUTH_FAILED: '模型配置异常'
   }
   const FAILURE_LABELS: Record<string, string> = {
     sql_timeout: 'SQL 查询超时',
     embedding_timeout: 'Embedding 超时',
     tool_timeout: '工具执行超时',
-    db_connection_broken: '数据库连接中断'
+    db_connection_broken: '数据库连接中断',
+    model_quota_exhausted: '模型共享额度耗尽',
+    model_rate_limited: '模型短期限流',
+    model_auth_failed: '模型配置/鉴权异常'
   }
   const ENDPOINT_LABELS: Record<string, string> = {
     '/ai/policy_app/chat/sse': '快速回答',
