@@ -78,7 +78,7 @@
 <script setup lang="ts">
   import logoUrl from '@imgs/common/logo.svg'
   import { HttpError } from '@/utils/http/error'
-  import { fetchLogin } from '@/api/auth'
+  import { fetchLogin, fetchGetUserInfo } from '@/api/auth'
   import { useUserStore } from '@/store/modules/user'
 
   defineOptions({ name: 'Login' })
@@ -112,7 +112,21 @@
     }
   }
 
-  onMounted(() => nextTick(() => usernameInput.value?.focus()))
+  onMounted(async () => {
+    // 已有同源管理员会话时直接进入后台，避免登录页滞留。
+    try {
+      const info = await fetchGetUserInfo()
+      userStore.setUserInfo(info)
+      userStore.setToken('session')
+      userStore.setLoginStatus(true)
+      const redirect = route.query.redirect as string
+      router.replace(redirect && redirect !== '/' ? redirect : '/')
+      return
+    } catch {
+      // 无会话或非管理员，停留在登录页
+    }
+    nextTick(() => usernameInput.value?.focus())
+  })
 </script>
 
 <style scoped lang="scss">

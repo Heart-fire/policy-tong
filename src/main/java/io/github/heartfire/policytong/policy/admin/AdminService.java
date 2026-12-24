@@ -5,6 +5,7 @@ import io.github.heartfire.policytong.policy.auth.AuthFailure;
 import io.github.heartfire.policytong.policy.document.CorpusFiles;
 import io.github.heartfire.policytong.policy.document.ObjectStore;
 import io.github.heartfire.policytong.policy.observability.RunMetricsRecorder;
+import io.github.heartfire.policytong.policy.observability.RuntimeObservabilityService;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -34,6 +35,7 @@ public class AdminService {
     private final JdbcTemplate jdbc;
     private final ObjectStore corpusStore;
     private final RunMetricsRecorder runMetrics;
+    private final RuntimeObservabilityService runtimeObservability;
     private final String endpoint;
     private final String consoleUrl;
     private final String bucket;
@@ -42,7 +44,8 @@ public class AdminService {
     private final CollectorAdminClient collector;
 
     public AdminService(JdbcTemplate jdbc, @Qualifier("corpusObjectStore") ObjectStore corpusStore,
-                        RunMetricsRecorder runMetrics, CollectorAdminClient collector,
+                        RunMetricsRecorder runMetrics, RuntimeObservabilityService runtimeObservability,
+                        CollectorAdminClient collector,
                         @Value("${policy.storage.minio-endpoint:http://127.0.0.1:9000}") String endpoint,
                         @Value("${policy.storage.minio-console-url:http://127.0.0.1:9001}") String consoleUrl,
                         @Value("${policy.storage.minio-bucket:policy-corpus}") String bucket,
@@ -50,6 +53,7 @@ public class AdminService {
         this.jdbc = jdbc;
         this.corpusStore = corpusStore;
         this.runMetrics = runMetrics;
+        this.runtimeObservability = runtimeObservability;
         this.collector = collector;
         this.endpoint = endpoint;
         this.consoleUrl = consoleUrl;
@@ -163,10 +167,100 @@ public class AdminService {
         out.put("writingTypes", namedCounts(raw, "writing-types:"));
         out.put("endpoints", namedCounts(raw, "endpoints:"));
         out.put("rejects", namedCounts(raw, "rejects:"));
+        out.put("failures", namedCounts(raw, "failures:"));
+        out.put("toolFailures", namedCounts(raw, "tool:failures:"));
+        long queueRuns = number(raw.get("queue:runs"));
+        long queueWaitSum = number(raw.get("queue:wait:sum_ms"));
+        out.put("queueRuns", queueRuns);
+        out.put("queueWaitSumMs", queueWaitSum);
+        out.put("queueWaitAvgMs", queueRuns > 0 ? round1(queueWaitSum / (double) queueRuns) : null);
+        out.put("queueWaitP50Ms", queuePercentile(raw, 0.50));
+        out.put("queueWaitP95Ms", queuePercentile(raw, 0.95));
+        Map<String, Object> runtime = runtimeObservability.snapshot();
+        out.put("runtime", runtime);
+        out.put("alerts", alerts(runtime, raw, queueRuns));
         Object collectedAt = raw.get("collectedAt");
         out.put("collectedAt", collectedAt == null ? null : collectedAt.toString());
-        out.put("scopeNote", "运行指标为 Redis 累计计数，与概览所选天数无关。");
+        out.put("scopeNote", "运行指标为 Redis 累计计数，与概览所选天数无关；队列等待分位按 1/5/10/30/60/120s 累计桶估算上界；当前并发/排队与 Hikari 连接池为实时快照。");
         return out;
+    }
+
+    private static final long[] QUEUE_WAIT_BUCKETS_MS = {1_000L, 5_000L, 10_000L, 30_000L, 60_000L, 120_000L};
+
+    private static Long queuePercentile(Map<String, Object> raw, double percentile) {
+        long total = number(raw.get("queue:runs"));
+        if (total <= 0) return null;
+        long target = (long) Math.ceil(total * percentile);
+        for (long bucket : QUEUE_WAIT_BUCKETS_MS) {
+            if (number(raw.get("queue:wait:le_" + bucket + "ms")) >= target) return bucket;
+        }
+        return 120_000L;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> alerts(Map<String, Object> runtime, Map<String, Object> raw, long queueRuns) {
+        List<Map<String, Object>> alerts = new ArrayList<>();
+        long active = number(runtime.get("activeRuns"));
+        long queued = number(runtime.get("queuedRuns"));
+        long maxConcurrent = number(runtime.get("maxConcurrentRuns"));
+        long maxQueued = number(runtime.get("maxQueuedRuns"));
+        if (maxConcurrent > 0 && active >= maxConcurrent) {
+            alerts.add(alert("INFO", "CONCURRENCY_FULL", "全局并发名额已满（" + active + "/" + maxConcurrent + "）"));
+        }
+        if (maxQueued > 0 && queued >= Math.max(1, (long) Math.floor(maxQueued * 0.8))) {
+            alerts.add(alert(queued >= maxQueued ? "WARN" : "INFO", "QUEUE_PRESSURE",
+                    "当前排队 " + queued + "/" + maxQueued + "，接近或达到队列上限"));
+        }
+        Object hikariObj = runtime.get("hikari");
+        if (hikariObj instanceof Map<?, ?> hikari && Boolean.TRUE.equals(hikari.get("available"))) {
+            long pending = hikari.get("threadsAwaitingConnection") instanceof Number n ? n.longValue() : 0L;
+            if (pending > 0) {
+                alerts.add(alert("WARN", "HIKARI_PENDING", "Hikari 有 " + pending + " 个线程在等待数据库连接"));
+            }
+        }
+        long timeoutFailures = number(raw.get("failures:sql_timeout"))
+                + number(raw.get("failures:embedding_timeout"))
+                + number(raw.get("failures:tool_timeout"));
+        if (timeoutFailures > 0) {
+            alerts.add(alert("WARN", "TIMEOUT_FAILURES",
+                    "累计出现超时失败 " + timeoutFailures + " 次（SQL " + number(raw.get("failures:sql_timeout"))
+                            + " / Embedding " + number(raw.get("failures:embedding_timeout"))
+                            + " / 工具 " + number(raw.get("failures:tool_timeout")) + "）"));
+        }
+        long broken = number(raw.get("failures:db_connection_broken"));
+        if (broken > 0) {
+            alerts.add(alert("WARN", "DB_CONNECTION_BROKEN", "累计出现客户端观察到的数据库连接中断 " + broken + " 次"));
+        }
+        long modelQuota = number(raw.get("failures:model_quota_exhausted"));
+        long modelAuth = number(raw.get("failures:model_auth_failed"));
+        if (modelQuota > 0 || modelAuth > 0) {
+            alerts.add(alert("WARN", "MODEL_QUOTA_OR_AUTH",
+                    "模型共享额度耗尽 " + modelQuota + " 次，模型鉴权/配置异常 " + modelAuth + " 次"));
+        }
+        long modelRate = number(raw.get("failures:model_rate_limited"));
+        if (modelRate > 0) {
+            alerts.add(alert("INFO", "MODEL_RATE_LIMITED", "上游模型短期限流累计 " + modelRate + " 次"));
+        }
+        Object cooldowns = runtime.get("modelCooldowns");
+        if (cooldowns instanceof List<?> list && !list.isEmpty()) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> row) {
+                    Object model = row.get("model");
+                    Object ttl = row.get("retryAfterSeconds");
+                    alerts.add(alert("WARN", "MODEL_COOLDOWN",
+                            "模型 " + model + " 共享额度冷却中，预计 " + ttl + " 秒后恢复"));
+                }
+            }
+        }
+        return alerts;
+    }
+
+    private static Map<String, Object> alert(String level, String code, String message) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("level", level);
+        item.put("code", code);
+        item.put("message", message);
+        return item;
     }
 
     private List<Map<String, Object>> namedCounts(Map<String, Object> raw, String prefix) {

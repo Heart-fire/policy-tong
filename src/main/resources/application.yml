@@ -35,6 +35,12 @@ policy:
     max-queue-wait-seconds: ${POLICY_MAX_QUEUE_WAIT_SECONDS:120}
     queue-poll-interval-ms: ${POLICY_QUEUE_POLL_INTERVAL_MS:200}
     lease-seconds: ${POLICY_RUN_LEASE_SECONDS:60}
+  model-quota:
+    # 共享模型额度保护：上游 429/额度耗尽分类、冷却与快速失败（默认单 Key/账号共享额度）
+    enabled: ${POLICY_MODEL_QUOTA_ENABLED:true}
+    quota-cooldown-seconds: ${POLICY_MODEL_QUOTA_COOLDOWN_SECONDS:300}
+    rate-limit-retry-after-seconds: ${POLICY_MODEL_RATE_LIMIT_RETRY_AFTER_SECONDS:5}
+    rate-limit-cooldown-seconds: ${POLICY_MODEL_RATE_LIMIT_COOLDOWN_SECONDS:0}
   access:
     # internal: 内网部署不限制个人请求频率；public: 启用公网 AI 请求频率限制
     mode: ${POLICY_ACCESS_MODE:internal}

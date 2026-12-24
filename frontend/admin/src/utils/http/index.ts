@@ -88,13 +88,13 @@ axiosInstance.interceptors.response.use(
     const body = response.data as any
     if (body && typeof body === 'object' && !Array.isArray(body) && typeof body.code === 'number' && 'data' in body) {
       if (body.code === ApiStatus.success) return response
-      if (body.code === ApiStatus.unauthorized) handleUnauthorizedError(body.msg)
+      if (body.code === ApiStatus.unauthorized) handleUnauthorizedError(body.msg, response.config.url)
       throw createHttpError(body.msg || $t('httpMsg.requestFailed'), body.code)
     }
     return response
   },
   (error) => {
-    if (error.response?.status === ApiStatus.unauthorized) handleUnauthorizedError()
+    if (error.response?.status === ApiStatus.unauthorized) handleUnauthorizedError(undefined, error.config?.url)
     return Promise.reject(handleError(error))
   }
 )
@@ -105,17 +105,25 @@ function createHttpError(message: string, code: number) {
 }
 
 /** 处理401错误（带防抖） */
-function handleUnauthorizedError(message?: string): never {
+function handleUnauthorizedError(message?: string, requestUrl?: string): never {
   const error = createHttpError(message || $t('httpMsg.unauthorized'), ApiStatus.unauthorized)
+  const isAuthProbe = typeof requestUrl === 'string' && (
+    requestUrl.includes('/api/ai/auth/me')
+    || requestUrl.includes('/ai/auth/me')
+    || requestUrl.includes('/api/ai/auth/login')
+    || requestUrl.includes('/ai/auth/login')
+    || requestUrl.includes('/api/ai/auth/logout')
+    || requestUrl.includes('/ai/auth/logout')
+  )
 
-  if (!isUnauthorizedErrorShown) {
+  // 登录页自身校验/提交、会话探测失败由调用方处理，不能在这里触发登出跳转，避免重定向循环。
+  if (!isAuthProbe && !isUnauthorizedErrorShown) {
     isUnauthorizedErrorShown = true
     logOut()
 
     unauthorizedTimer = setTimeout(resetUnauthorizedError, UNAUTHORIZED_DEBOUNCE_TIME)
 
     showError(error, true)
-    throw error
   }
 
   throw error

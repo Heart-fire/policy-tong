@@ -111,9 +111,10 @@ class StorageCompatibilityManager {
   private performSystemLogout(): void {
     setTimeout(() => {
       try {
-        localStorage.clear()
+        Object.keys(localStorage)
+          .filter((key) => key.startsWith('sys-'))
+          .forEach((key) => localStorage.removeItem(key))
         useUserStore().logOut()
-        router.push({ name: 'Login' })
         console.info('[Storage] 已执行系统登出')
       } catch (error) {
         console.error('[Storage] 系统登出失败:', error)

@@ -70,7 +70,7 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
         validateRequest(request);
         try { return repository.search(profile, encoder.apply(request.getQuery()), request.getTopK(),
                 request.getSimilarityThreshold(), scope); }
-        catch (SQLException e) { throw new IllegalStateException("持久证据库查询失败", e); }
+        catch (SQLException e) { throw databaseFailure("持久证据库查询失败", e); }
     }
 
     @Override public List<Document> hybridSearch(String originalQuestion, SearchRequest request) {
@@ -103,7 +103,7 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
                         return repository.search(profile, encoder.apply(originalQuestion),
                                 request.getTopK(), request.getSimilarityThreshold(), scope);
                     } catch (SQLException e) {
-                        throw new IllegalStateException("持久证据库查询失败", e);
+                        throw databaseFailure("持久证据库查询失败", e);
                     }
                 }) : new Channel(List.of(), 0L), CHANNEL_EXECUTOR);
         var keywordFuture = java.util.concurrent.CompletableFuture.supplyAsync(
@@ -112,7 +112,7 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
                         return repository.searchKeywords(profile, keywordQuery.all(), keywordQuery.candidates(),
                                 Math.max(request.getTopK(), 20), scope);
                     } catch (SQLException e) {
-                        throw new IllegalStateException("政策混合检索失败", e);
+                        throw databaseFailure("政策混合检索失败", e);
                     }
                 }), CHANNEL_EXECUTOR);
         Channel semantic;
@@ -169,12 +169,20 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
             diagnostics.put("rerank", "disabled");
             return new HybridResult(expanded, diagnostics);
         } catch (SQLException e) {
-            throw new IllegalStateException("政策混合检索失败", e);
+            throw databaseFailure("政策混合检索失败", e);
         }
     }
 
     private static final java.util.regex.Pattern DOCUMENT_BOUNDARY_INTENT =
             java.util.regex.Pattern.compile("(?s).*(发文字号|文号|文件号|印发|版记|落款|发文机关|施行|实施|生效|废止|失效|有效期|时效|还有效).*");
+
+    private static IllegalStateException databaseFailure(String message, SQLException e) {
+        boolean timeout = e instanceof java.sql.SQLTimeoutException
+                || "57014".equals(e.getSQLState())
+                || (e.getMessage() != null && e.getMessage().toLowerCase(java.util.Locale.ROOT)
+                        .contains("canceling statement due to user request"));
+        return new IllegalStateException(timeout ? message + "（SQL 超时）" : message, e);
+    }
 
     private static boolean asksDocumentBoundary(String question) {
         return question != null && DOCUMENT_BOUNDARY_INTENT.matcher(question).matches();

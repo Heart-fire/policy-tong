@@ -310,6 +310,7 @@ public final class RedisRunGate {
     public long heartbeatMillis() { return Math.max(50, leaseDuration.toMillis() / 3); }
     public int maxRuns() { return maxRuns; }
     public int maxQueuedRuns() { return maxQueuedRuns; }
+    public String prefix() { return prefix; }
 
     private String sessionKey(String conversationId) throws java.security.NoSuchAlgorithmException {
         return prefix + ":session:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
