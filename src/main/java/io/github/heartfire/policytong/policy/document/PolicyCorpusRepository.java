@@ -26,6 +26,7 @@ import java.util.UUID;
 /** 小事务发布，解析和模型调用在事务外完成。 */
 public final class PolicyCorpusRepository {
     private final Connections connections;
+    private final int queryTimeoutSeconds;
 
     public record Profile(String id, String provider, String model, String revision, int dimensions, String textRecipe) {
         public Profile {
@@ -35,7 +36,19 @@ public final class PolicyCorpusRepository {
         }
     }
 
-    public PolicyCorpusRepository(Connections connections) { this.connections = connections; }
+    public PolicyCorpusRepository(Connections connections) { this(connections, 0); }
+
+    public PolicyCorpusRepository(Connections connections, int queryTimeoutSeconds) {
+        this.connections = connections;
+        this.queryTimeoutSeconds = Math.max(0, queryTimeoutSeconds);
+    }
+
+    /** 为检索 SQL 设置语句超时，避免慢查询拖过工具超时后被线程中断打断 JDBC 连接。 */
+    private java.sql.PreparedStatement prepare(Connection connection, String sql) throws SQLException {
+        var statement = connection.prepareStatement(sql);
+        if (queryTimeoutSeconds > 0) statement.setQueryTimeout(queryTimeoutSeconds);
+        return statement;
+    }
 
     private static final String[] MIGRATIONS = {
             "/db/policy-corpus/V001__create_corpus.sql",
@@ -797,7 +810,7 @@ public final class PolicyCorpusRepository {
         String vector = vectorLiteral(query, profile.dimensions());
         try (var connection = connections.open()) {
             verifyProfile(connection, profile);
-            try (var statement = connection.prepareStatement("""
+            try (var statement = prepare(connection, """
                     SELECT c.id,c.version_id,c.text,c.location,
                            CASE WHEN att.id IS NULL THEN v.title
                                 ELSE att.parent_title || ' 附件：' || COALESCE(NULLIF(att.anchor_text, ''),
@@ -987,7 +1000,7 @@ public final class PolicyCorpusRepository {
                     ORDER BY t.score DESC, t.hits DESC, octet_length(c.text) ASC, c.ordinal ASC, c.id ASC
                     LIMIT ?
                     """.formatted(likeClause);
-            try (var statement = connection.prepareStatement(sql)) {
+            try (var statement = prepare(connection, sql)) {
                 int index = 1;
                 statement.setArray(index++, connection.createArrayOf("text", normalized.toArray(String[]::new)));
                 statement.setArray(index++, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
@@ -1065,7 +1078,7 @@ public final class PolicyCorpusRepository {
             } else {
                 sql = base + " AND i.document_id = ? ORDER BY c.ordinal LIMIT ?";
             }
-            try (var statement = connection.prepareStatement(sql)) {
+            try (var statement = prepare(connection, sql)) {
                 int index = 1;
                 statement.setArray(index++, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
                 statement.setString(index++, profile.id());
@@ -1098,8 +1111,8 @@ public final class PolicyCorpusRepository {
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
-    private static double countVisibleChunks(Connection connection, Profile profile, KbScope scope) throws SQLException {
-        try (var statement = connection.prepareStatement("""
+    private double countVisibleChunks(Connection connection, Profile profile, KbScope scope) throws SQLException {
+        try (var statement = prepare(connection, """
                 SELECT count(*)
                 FROM policy_corpus.t_document_index i
                 JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id AND doc.kb_id = ANY(?::uuid[])
@@ -1217,7 +1230,7 @@ public final class PolicyCorpusRepository {
         }
     }
 
-    private static Map<String, List<String>> clauseExpansionIds(Connection connection, Profile profile,
+    private Map<String, List<String>> clauseExpansionIds(Connection connection, Profile profile,
                                                                  List<UUID> seedIds, boolean includeNeighborClauses) throws SQLException {
         String sql = """
                 WITH seeds AS (
@@ -1252,7 +1265,7 @@ public final class PolicyCorpusRepository {
                 )
                 SELECT seed_id, chunk_id FROM candidates WHERE position <= 12 ORDER BY seed_rank, ordinal
                 """;
-        try (var statement = connection.prepareStatement(sql)) {
+        try (var statement = prepare(connection, sql)) {
             statement.setArray(1, connection.createArrayOf("uuid", seedIds.toArray(UUID[]::new)));
             statement.setString(2, profile.id());
             statement.setBoolean(3, includeNeighborClauses);
@@ -1260,7 +1273,7 @@ public final class PolicyCorpusRepository {
         }
     }
 
-    private static Map<String, List<String>> referenceExpansionIds(Connection connection, List<UUID> versions) throws SQLException {
+    private Map<String, List<String>> referenceExpansionIds(Connection connection, List<UUID> versions) throws SQLException {
         String sql = """
                 WITH targets AS (
                     SELECT version_id, min(ord) AS ord
@@ -1303,13 +1316,13 @@ public final class PolicyCorpusRepository {
                 )
                 SELECT version_id, chunk_id FROM edges WHERE position <= 12 ORDER BY version_rank, ordinal
                 """;
-        try (var statement = connection.prepareStatement(sql)) {
+        try (var statement = prepare(connection, sql)) {
             statement.setArray(1, connection.createArrayOf("uuid", versions.toArray(UUID[]::new)));
             return readGroupedIds(statement, "version_id", "chunk_id");
         }
     }
 
-    private static Map<String, List<String>> boundaryExpansionIds(Connection connection, List<UUID> versions) throws SQLException {
+    private Map<String, List<String>> boundaryExpansionIds(Connection connection, List<UUID> versions) throws SQLException {
         String sql = """
                 WITH targets AS (
                     SELECT version_id, min(ord) AS ord
@@ -1333,7 +1346,7 @@ public final class PolicyCorpusRepository {
                 )
                 SELECT version_id, chunk_id FROM edges WHERE position <= 4 ORDER BY version_rank, ordinal
                 """;
-        try (var statement = connection.prepareStatement(sql)) {
+        try (var statement = prepare(connection, sql)) {
             statement.setArray(1, connection.createArrayOf("uuid", versions.toArray(UUID[]::new)));
             return readGroupedIds(statement, "version_id", "chunk_id");
         }
@@ -1351,7 +1364,7 @@ public final class PolicyCorpusRepository {
         return result;
     }
 
-    private static Map<String, Document> loadEvidence(Connection connection, Profile profile, List<UUID> ids) throws SQLException {
+    private Map<String, Document> loadEvidence(Connection connection, Profile profile, List<UUID> ids) throws SQLException {
         if (ids.isEmpty()) return Map.of();
         String sql = """
                 SELECT c.id,c.version_id,c.text,c.location,
@@ -1394,7 +1407,7 @@ public final class PolicyCorpusRepository {
                   AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
                        OR att.id IS NOT NULL)
                 """;
-        try (var statement = connection.prepareStatement(sql)) {
+        try (var statement = prepare(connection, sql)) {
             statement.setString(1, profile.id());
             statement.setArray(2, connection.createArrayOf("uuid", ids.toArray(UUID[]::new)));
             Map<String, Document> documents = new LinkedHashMap<>();

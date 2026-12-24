@@ -24,6 +24,25 @@ spring:
 
 # 问答统一使用 PostgreSQL + pgvector 资料库，不再默认落回旧内存向量库。
 policy:
+  runtime:
+    # 全局同时运行的 AI 生成任务数（快速回答/深度思考/公文写作共用），多实例共享 Redis 名额
+    max-concurrent-runs: ${POLICY_MAX_CONCURRENT_RUNS:10}
+    # 单实例线程池大小，必须不小于全局并发名额
+    local-threads: ${POLICY_LOCAL_THREADS:${POLICY_MAX_CONCURRENT_RUNS:10}}
+    # 全局名额占满后最多允许排队的请求数
+    max-queued-runs: ${POLICY_MAX_QUEUED_RUNS:20}
+    # 单个请求最长排队等待秒数，超时后移出队列
+    max-queue-wait-seconds: ${POLICY_MAX_QUEUE_WAIT_SECONDS:120}
+    queue-poll-interval-ms: ${POLICY_QUEUE_POLL_INTERVAL_MS:200}
+    lease-seconds: ${POLICY_RUN_LEASE_SECONDS:60}
+  access:
+    # internal: 内网部署不限制个人请求频率；public: 启用公网 AI 请求频率限制
+    mode: ${POLICY_ACCESS_MODE:internal}
+    user-per-minute: ${POLICY_RATE_USER_PER_MINUTE:30}
+    guest-per-minute: ${POLICY_RATE_GUEST_PER_MINUTE:10}
+    window-seconds: ${POLICY_RATE_WINDOW_SECONDS:60}
+    # 可信代理地址（逗号分隔，支持 IP 与 CIDR）；为空时不采信任何转发请求头
+    trusted-proxies: ${POLICY_TRUSTED_PROXIES:}
   collector:
     base-url: ${POLICY_COLLECTOR_BASE_URL:http://127.0.0.1:8124}
   crawler:
@@ -48,6 +67,13 @@ policy:
   retrieval:
     store: ${POLICY_RETRIEVAL_STORE:pgvector}
     default-kb-regions: ${POLICY_DEFAULT_KB_REGIONS:北京市}
+    # 检索 SQL 的 JDBC 语句超时（秒），小于工具超时，避免超时后强杀线程打断 JDBC 连接
+    query-timeout-seconds: ${POLICY_RETRIEVAL_QUERY_TIMEOUT_SECONDS:15}
+    # 单次 Embedding 请求超时（毫秒）
+    embedding-timeout-ms: ${POLICY_RETRIEVAL_EMBEDDING_TIMEOUT_MS:6000}
+  research:
+    # search_knowledge 工具总超时（毫秒）
+    search-timeout-ms: ${POLICY_RESEARCH_SEARCH_TIMEOUT_MS:20000}
   quick-answer:
     rewrite-model: ${POLICY_QUICK_ANSWER_REWRITE_MODEL:qwen3.7-flash}
     rewrite-timeout-ms: ${POLICY_QUICK_ANSWER_REWRITE_TIMEOUT_MS:4000}

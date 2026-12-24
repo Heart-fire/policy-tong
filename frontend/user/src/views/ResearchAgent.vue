@@ -80,6 +80,13 @@
               <!-- Agent 类型消息：思考过程 + 报告 -->
               <template v-if="msg.type === 'agent-response'">
                 <div class="ai-bubble">
+                  <div v-if="msg.content?.queue" class="queue-status" role="status" aria-live="polite">
+                    {{
+                      msg.content.queue.ahead > 0
+                        ? `前方还有 ${msg.content.queue.ahead} 个请求，轮到后自动生成`
+                        : '你排在第 1 位，正在等待空闲名额'
+                    }}
+                  </div>
                   <ThinkingProcess
                     :steps="msg.content.steps || []"
                     :tool-results="msg.content.toolResults || []"
@@ -232,7 +239,7 @@ const addMessage = (content, isUser, type = '', isStructured = false) => {
 const ensureAgentResponse = () => {
   if (agentResponseIndex < 0 || agentResponseIndex >= messages.value.length) {
     messages.value.push({
-      content: { steps: [], toolResults: [], summary: null, summaryText: '', isDone: false, elapsedTime: 0 },
+      content: { steps: [], toolResults: [], summary: null, summaryText: '', isDone: false, elapsedTime: 0, queue: null },
       isUser: false,
       type: 'agent-response',
       isStructured: false,
@@ -261,8 +268,31 @@ const sendMessage = () => {
   connectionStatus.value = 'connecting'
   eventSource = chatWithResearchAgent(text, selectedModel.value || undefined)
 
+  eventSource.addEventListener('queue', event => {
+    try {
+      const data = JSON.parse(event.data)
+      if (data?.type !== 'QUEUED') return
+      const ahead = Math.max(0, Number(data.ahead) || 0)
+      const content = ensureAgentResponse()
+      content.queue = {
+        ahead,
+        position: Math.max(1, Number(data.position) || ahead + 1),
+        waitLimitSeconds: Number(data.waitLimitSeconds) || 0
+      }
+      nextTick(() => scrollToBottom())
+    } catch {
+      /* 排队状态解析失败时不影响后续生成 */
+    }
+  })
+
+  eventSource.addEventListener('run', () => {
+    const content = ensureAgentResponse()
+    content.queue = null
+  })
+
   eventSource.addEventListener('done', event => {
     const content = ensureAgentResponse()
+    content.queue = null
     content.isDone = true
     content.elapsedTime = Math.round((Date.now() - requestStartTime) / 1000)
     try {
@@ -278,6 +308,7 @@ const sendMessage = () => {
     const data = event.data
     if (data === '[DONE]') {
       const agentContent = ensureAgentResponse()
+      agentContent.queue = null
       agentContent.isDone = true
       agentContent.elapsedTime = Math.round((Date.now() - requestStartTime) / 1000)
       connectionStatus.value = 'disconnected'
@@ -312,6 +343,7 @@ const sendMessage = () => {
   eventSource.onerror = (error) => {
     console.error('SSE Error:', error)
     const agentContent = ensureAgentResponse()
+    agentContent.queue = null
     agentContent.error = { message: '连接已中断，请检查服务后重试。已收到的内容已保留。' }
     agentContent.isDone = true
     agentContent.elapsedTime = Math.round((Date.now() - requestStartTime) / 1000)
@@ -579,6 +611,15 @@ onBeforeUnmount(() => {
 
 .ai-content { flex: 1; min-width: 0; }
 
+.queue-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+}
 .ai-bubble {
   background: #fff;
   border: 1px solid #e2e8f0;

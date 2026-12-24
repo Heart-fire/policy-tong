@@ -20,8 +20,9 @@ import java.util.List;
 @ConditionalOnProperty(name = "policy.retrieval.store", havingValue = "pgvector")
 public class PolicyCorpusConfiguration {
     @Bean
-    PolicyCorpusRepository policyCorpusRepository(DataSource dataSource) {
-        return new PolicyCorpusRepository(dataSource::getConnection);
+    PolicyCorpusRepository policyCorpusRepository(DataSource dataSource,
+                                                  @Value("${policy.retrieval.query-timeout-seconds:15}") int queryTimeoutSeconds) {
+        return new PolicyCorpusRepository(dataSource::getConnection, queryTimeoutSeconds);
     }
 
     @Bean
@@ -38,11 +39,13 @@ public class PolicyCorpusConfiguration {
 
     @Bean("policyVectorStore")
     VectorStore corpusVectorStore(PolicyCorpusRepository repository, PolicyCorpusRepository.Profile profile,
-                                  @Qualifier("dashscopeEmbeddingModel") EmbeddingModel model) throws Exception {
+                                  @Qualifier("dashscopeEmbeddingModel") EmbeddingModel model,
+                                  @Value("${policy.retrieval.embedding-timeout-ms:6000}") long embeddingTimeoutMs) throws Exception {
         // 干净环境首次启动时自动建表与执行已登记迁移（幂等），避免未先运行 CLI init 导致启动失败。
         repository.initializeSchema();
         repository.ensureProfile(profile);
-        return new CorpusVectorStore(repository, profile, model::embed);
+        return new CorpusVectorStore(repository, profile,
+                CorpusVectorStore.timedEncoder(model::embed, embeddingTimeoutMs));
     }
 
     @Bean

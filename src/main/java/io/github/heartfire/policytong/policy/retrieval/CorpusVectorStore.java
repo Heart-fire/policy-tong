@@ -23,6 +23,30 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
 
     private static final java.util.concurrent.ExecutorService CHANNEL_EXECUTOR =
             java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+    private static final java.util.concurrent.ExecutorService EMBEDDING_EXECUTOR =
+            java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+
+    /** 为 Embedding 调用增加独立上限，避免一次向量请求耗尽整个检索工具的时间预算。 */
+    public static Function<String, float[]> timedEncoder(Function<String, float[]> encoder, long timeoutMs) {
+        if (timeoutMs <= 0) return encoder;
+        return query -> {
+            var future = EMBEDDING_EXECUTOR.submit(() -> encoder.apply(query));
+            try {
+                return future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException e) {
+                future.cancel(true);
+                throw new IllegalStateException("向量服务调用超时（" + timeoutMs + "ms）");
+            } catch (java.util.concurrent.ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException runtime) throw runtime;
+                throw new IllegalStateException(cause == null ? "向量服务调用失败" : cause.getMessage(), cause);
+            } catch (InterruptedException e) {
+                future.cancel(true);
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("向量服务调用已取消", e);
+            }
+        };
+    }
 
     private record Channel(List<Document> documents, long elapsedMs) {}
 
@@ -100,7 +124,8 @@ public final class CorpusVectorStore implements VectorStore, PolicyHybridRetriev
             originalSemantic = originalFuture.join();
             keyword = keywordFuture.join();
         } catch (java.util.concurrent.CompletionException e) {
-            semanticFuture.cancel(true); originalFuture.cancel(true); keywordFuture.cancel(true);
+            // CompletableFuture.cancel 不会中断底层线程；查询由 JDBC 查询超时自行收尾。
+            semanticFuture.cancel(false); originalFuture.cancel(false); keywordFuture.cancel(false);
             Throwable cause = e.getCause() == null ? e : e.getCause();
             if (cause instanceof IllegalStateException state && state.getMessage() != null
                     && state.getMessage().startsWith("持久证据库查询失败")) throw state;

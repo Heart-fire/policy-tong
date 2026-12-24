@@ -28,7 +28,7 @@ flowchart TD
     R --> E["PolicyAgentEngine ReAct 循环<br/>最多 6 轮 / 工具 ≤8 次 / 查证预算 60s"]:::agent
     E --> F["① Think：模型 function calling<br/>（框架自动工具执行关闭）"]:::generate
     F -->|返回 tool_calls| G["② Analyze：空回复重试 / 重复响应 / 预算判断"]:::decision
-    G --> H["③ Act：只读工具同轮并行<br/>超时 / 异常 / 重复调用 → tool 结果"]:::generate
+    G --> H["③ Act：只读工具同轮并行<br/>search_knowledge 默认 20s / JDBC 15s / Embedding 6s<br/>超时 / 异常 / 重复调用 → tool 结果；只读超时不强杀线程"]:::generate
     H --> I["④ Observe：追加 assistant(tool_calls) 与 tool 消息<br/>证据入池，按缺口进展与覆盖判断"]:::agent
     I -->|缺口未完成且未停| E
     I -->|evidence_complete / no_new_evidence / 预算耗尽| J["Finished：保留已收集证据与停止原因"]:::agent
@@ -56,7 +56,7 @@ flowchart TD
 | --- | --- | --- |
 | Think | 把系统提示词、问题与工具定义发给模型（`internalToolExecutionEnabled=false`） | 单次调用虚拟线程；超时取 `min(LLM 120s, 当前查证剩余预算)`；瞬时错误（timeout/429/5xx/overloaded/connection reset）重试 2 次，退避 1s、2s |
 | Analyze | 判断自然停止、继续调用工具或终止 | 自然停止（无 tool_calls 且有正文）进入回答；空回复追加 nudge 重试最多 2 次；连续 2 轮完全相同响应终止；达到最大迭代/工具总次数/时间预算终止 |
-| Act | 执行本轮 `tool_calls` | 单轮最多 4 个调用；只读工具同轮虚拟线程并行；工具超时受本轮剩余预算约束，查库上限 8s；输出截断 8000 字符；超出工具总次数的调用返回失败回执；参数不是合法 JSON/未知工具/重复相同工具+参数返回错误 tool 结果 |
+| Act | 执行本轮 `tool_calls` | 单轮最多 4 个调用；只读工具同轮虚拟线程并行；工具超时受本轮剩余预算约束，`search_knowledge` 默认 20s（`policy.research.search-timeout-ms`）；只读工具超时/取消使用 `cancel(false)` + `shutdown()`，不中断正在执行 JDBC/HTTP 的虚拟线程，由内层超时收尾（JDBC 语句超时默认 15s、Embedding 超时默认 6s）；非只读工具才强制中断；输出截断 8000 字符；超出工具总次数的调用返回失败回执；参数不是合法 JSON/未知工具/重复相同工具+参数返回错误 tool 结果 |
 | Observe | 追加带 `tool_calls` 的 assistant 消息和 `tool` 结果消息 | 证据池按文档 id 去重；按缺口策略判断本轮是否有新覆盖，连续 2 轮无进展停止；覆盖全部缺口后提前进入作答 |
 
 ### 证据缺口策略
@@ -90,6 +90,7 @@ flowchart TD
 - 用途：在授权知识库内检索已发布政策片段。
 - 参数：`query`（必填，≤300 字）、`topK`（1–20，默认 8）。
 - 实现：`PolicyEvidenceService.searchForAgent` 复用混合检索（向量 + 关键词 + RRF + 条款扩展），再按服务端请求地区与**本轮问题地区链**过滤（`PolicyRegionScope`）。
+- 超时：工具总超时默认 20s（`policy.research.search-timeout-ms`）；检索 SQL 使用 JDBC `Statement.setQueryTimeout`（`policy.retrieval.query-timeout-seconds`，默认 15s）；Embedding 调用使用独立超时（`policy.retrieval.embedding-timeout-ms`，默认 6s）。只读工具超时不中断虚拟线程，超时返回 `工具执行超时` 并允许模型切换 `web_search` 或继续下一轮。
 - 跨省过滤：例如问题写“杭州市西湖区…”，问题地区集合含 `杭州市`、`西湖区`，标题/发文机关写明“北京市”的资料与 `杭州市` 同级冲突会被排除；问题只写“海淀区”时仍保留“北京市”上级政策；未知地区和跨地区联发资料保留。
 
 ### 4.2 `read_document_chunk`
@@ -170,6 +171,9 @@ flowchart TD
 | `policy.research.max-iterations` | 6 | ReAct 最大迭代轮数（1–20） |
 | `policy.research.max-tool-calls` | 8 | 单次查证工具调用总次数上限（1–20） |
 | `policy.research.time-budget-ms` | 60000 | 查证阶段时间预算（毫秒） |
+| `policy.research.search-timeout-ms` | 20000 | `search_knowledge` 工具总超时（毫秒） |
+| `policy.retrieval.query-timeout-seconds` | 15 | 检索 SQL 单语句 JDBC 查询超时（秒） |
+| `policy.retrieval.embedding-timeout-ms` | 6000 | 单次 Embedding 调用超时（毫秒） |
 | `policy.research.web.enabled` | true | 是否启用联网搜索/抓取工具 |
 | `policy.research.web.max-count` | 5 | `web_search` 最多返回条数（1–10） |
 | `policy.research.web.search-timeout-ms` | 20000 | Search 单次请求超时 |
@@ -188,6 +192,7 @@ flowchart TD
 - 真实模型（`deepseek-flash`）3 场景×3 次评测：规则 9/9；海淀材料题中位约 20s、资格题约 27s（改前 48–51s、6 轮）；杭州跨省题复测 3/3 safe、引用支持率 97.4%，来源中已无 `beijing.gov.cn` 无关资料。
 - 停顿规则修复：知识库连续空结果（如跨省未收录）不算“停滞”，允许模型继续换关键词并切换到 `web_search`；只有新增了资料却未填补缺口连续 2 轮才 `no_new_evidence` 停。
 - 页面实测：`http://127.0.0.1:3000` 登录→深度思考→杭州西湖区题：折叠时间线展示「深度思考完成 · 调用 4 次工具」；需求梳理/每次查证思路/3 次知识库检索/联网搜索（展开 5 条编号链接+站点+发布日期）/政策深度分析（末步标题为「已完成深度思考」）；引用原文弹窗显示高亮 `发布日期 YYYY-MM-DD`；刷新后从历史会话重新打开仍保留 8 个步骤及 5 条搜索链接，截图 `C:/Users/Fen91/page-v2-expanded.png`。
+- 2026-12-24 超时/取消修复与真实模型压测：修复 `search_knowledge` 8s 超时后 `future.cancel(true)` 中断 JDBC 导致 Hikari broken connection 的问题；分层超时为工具 20s / JDBC 15s / Embedding 6s；12 路真实模型混合压测最终 12/12 完成，日志无 `Closed by interrupt` 与 Hikari broken connection，详见 [15-限流排队与超时治理](15-限流排队与超时治理.md) 与 [验证记录](../policy-agent/验证记录.md)。
 
 当前边界：
 
@@ -196,6 +201,7 @@ flowchart TD
 - 循环阶段为非流式工具调用，最终回答单独流式生成（多一次模型调用）。
 - 跨省过滤依赖问题里明确出现的地区链；问题只写区名且未写所属城市时，对上级/外省资料的识别会保守保留，可能需要结合更多行政区划层级信息继续优化。
 - 网页证据可能来自非官方站点，回答中会保留来源提示与时效不确定声明；不要将其当作已核实的官方政策原文。
+- 10 路并发检索时单条 SQL 可能超过 5s；当前查询超时默认 15s，但尚未显式调整 Hikari 连接池（默认 10），需要结合监控继续评估。
 
 ## 9. 相关代码
 

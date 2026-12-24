@@ -6,6 +6,8 @@ import io.github.heartfire.policytong.policy.agent.ToolContext;
 import io.github.heartfire.policytong.policy.agent.ToolResult;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import org.springframework.ai.document.Document;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -16,9 +18,17 @@ import java.util.Map;
 @Component
 public class SearchKnowledgeTool implements AgentTool {
     private final PolicyEvidenceService evidenceService;
+    private final long timeoutMs;
 
     public SearchKnowledgeTool(PolicyEvidenceService evidenceService) {
+        this(evidenceService, 20_000L);
+    }
+
+    @Autowired
+    public SearchKnowledgeTool(PolicyEvidenceService evidenceService,
+                               @Value("${policy.research.search-timeout-ms:20000}") long timeoutMs) {
         this.evidenceService = evidenceService;
+        this.timeoutMs = Math.max(1_000L, timeoutMs);
     }
 
     @Override
@@ -27,7 +37,7 @@ public class SearchKnowledgeTool implements AgentTool {
     }
 
     @Override
-    public long timeoutMs() { return 8_000L; }
+    public long timeoutMs() { return timeoutMs; }
 
     @Override
     public String description() {

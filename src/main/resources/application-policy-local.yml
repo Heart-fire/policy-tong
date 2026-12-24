@@ -19,7 +19,7 @@ spring:
       flush-mode: on_save
 policy:
   runtime:
-    max-concurrent-runs: 2
+    max-concurrent-runs: 10
   retrieval:
     top-k: 5
     threshold: 0.6

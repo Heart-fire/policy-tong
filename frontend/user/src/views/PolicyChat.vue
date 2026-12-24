@@ -304,6 +304,19 @@
                 "
               ></div>
               <div
+                v-else-if="msg.queue"
+                class="queue-status"
+                role="status"
+                aria-live="polite"
+              >
+                <span class="queue-dot" aria-hidden="true"></span>
+                {{
+                  msg.queue.ahead > 0
+                    ? `前方还有 ${msg.queue.ahead} 个请求，轮到后自动生成`
+                    : '你排在第 1 位，正在等待空闲名额'
+                }}
+              </div>
+              <div
                 v-else-if="
                   !msg.researchSteps?.length &&
                   connectionStatus === 'connecting' &&
@@ -2920,6 +2933,30 @@ const sendMessage = (repeat = false) => {
     eventSource === stream && chatId.value === requestChatId
   rememberTemporarySession()
 
+  stream.addEventListener('queue', (event) => {
+    if (!isCurrent()) return
+    const message = messages.value[aiMessageIndex]
+    if (!message) return
+    try {
+      const data = JSON.parse(event.data)
+      if (data?.type !== 'QUEUED') return
+      const ahead = Math.max(0, Number(data.ahead) || 0)
+      message.queue = {
+        ahead,
+        position: Math.max(1, Number(data.position) || ahead + 1),
+        waitLimitSeconds: Number(data.waitLimitSeconds) || 0
+      }
+    } catch {
+      /* 排队状态处理失败时不影响后续生成 */
+    }
+  })
+
+  stream.addEventListener('run', () => {
+    if (!isCurrent()) return
+    const message = messages.value[aiMessageIndex]
+    if (message) message.queue = null
+  })
+
   stream.addEventListener('step', (event) => {
     if (!isCurrent()) return
     const message = messages.value[aiMessageIndex]
@@ -3002,6 +3039,7 @@ const sendMessage = (repeat = false) => {
   stream.addEventListener('done', (event) => {
     if (!isCurrent()) return
     const message = messages.value[aiMessageIndex]
+    if (message) message.queue = null
     let elapsedMs = 0
     try {
       const done = JSON.parse(event.data)
@@ -3041,9 +3079,10 @@ const sendMessage = (repeat = false) => {
       if (aiMessageIndex < messages.value.length) {
         try {
           const parsed = JSON.parse(data)
-          if (parsed?.type === 'error')
+          if (parsed?.type === 'error') {
+            messages.value[aiMessageIndex].queue = null
             messages.value[aiMessageIndex].error = parsed.message
-          else messages.value[aiMessageIndex].content += data
+          } else messages.value[aiMessageIndex].content += data
         } catch {
           messages.value[aiMessageIndex].content += data
         }
@@ -3051,6 +3090,7 @@ const sendMessage = (repeat = false) => {
     }
     if (data === '[DONE]') {
       connectionStatus.value = 'disconnected'
+      if (messages.value[aiMessageIndex]) messages.value[aiMessageIndex].queue = null
       stream.close()
       rememberTemporarySession()
     }
@@ -3059,9 +3099,11 @@ const sendMessage = (repeat = false) => {
   stream.onerror = (error) => {
     if (!isCurrent()) return
     console.error('SSE Error:', error)
-    if (messages.value[aiMessageIndex])
+    if (messages.value[aiMessageIndex]) {
+      messages.value[aiMessageIndex].queue = null
       messages.value[aiMessageIndex].error =
         '连接已中断，请检查服务后重新生成。已收到的内容已保留。'
+    }
     connectionStatus.value = 'error'
     stream.close()
     rememberTemporarySession()
@@ -3083,6 +3125,7 @@ const stopGenerate = () => {
   eventSource = null
   const last = messages.value.at(-1)
   if (last && !last.isUser && connectionStatus.value === 'connecting') {
+    last.queue = null
     last.stopped = true
     last.finished = true
     last.elapsedSeconds = Math.max(1, Math.round((Date.now() - last.time) / 1000))
@@ -4286,6 +4329,22 @@ onBeforeUnmount(() => {
   gap: 9px;
   color: #94a3b8;
   font-size: 13px;
+}
+.queue-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.queue-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1s infinite alternate;
 }
 .loading-dot {
   width: 7px;

@@ -25,7 +25,7 @@ policy:
     minio-endpoint: ${MINIO_ENDPOINT:http://minio:9000}
     minio-console-url: ${MINIO_CONSOLE_URL:http://localhost:9001}
   runtime:
-    max-concurrent-runs: ${POLICY_MAX_CONCURRENT_RUNS:2}
+    max-concurrent-runs: ${POLICY_MAX_CONCURRENT_RUNS:10}
   retrieval:
     top-k: ${POLICY_RETRIEVAL_TOP_K:5}
     threshold: ${POLICY_RETRIEVAL_THRESHOLD:0.6}
