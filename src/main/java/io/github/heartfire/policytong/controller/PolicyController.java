@@ -3,6 +3,7 @@ package io.github.heartfire.policytong.controller;
 import io.github.heartfire.policytong.app.PolicyApp;
 import io.github.heartfire.policytong.config.ChatModelRegistry;
 import io.github.heartfire.policytong.config.WritingTypeCatalog;
+import io.github.heartfire.policytong.policy.access.PublicAiRateLimiter;
 import io.github.heartfire.policytong.policy.auth.AuthPrincipal;
 import io.github.heartfire.policytong.policy.chat.PolicyChatService;
 import io.github.heartfire.policytong.policy.conversation.GuestChatMemory;
@@ -66,6 +67,7 @@ public class PolicyController {
     private final KbAccessService kbAccess;
     private final QaMetricsRepository metricsRepository;
     private final AgentStepRepository stepRepository;
+    private final PublicAiRateLimiter rateLimiter;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
     private final GuestChatMemory guestQuickAnswerMemory = new GuestChatMemory();
 
@@ -73,7 +75,7 @@ public class PolicyController {
                             ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard) {
-        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null);
+        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null, null);
     }
 
     @Autowired
@@ -82,13 +84,15 @@ public class PolicyController {
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard,
                             KbAccessService kbAccess, QaMetricsRepository metricsRepository,
-                            AgentStepRepository stepRepository) {
+                            AgentStepRepository stepRepository,
+                            PublicAiRateLimiter rateLimiter) {
         this.policyApp = policyApp; this.runs = runs;
         this.modelRegistry = modelRegistry; this.writingTypeCatalog = writingTypeCatalog;
         this.chatService = chatService; this.guard = guard.getIfAvailable();
         this.kbAccess = kbAccess;
         this.metricsRepository = metricsRepository;
         this.stepRepository = stepRepository;
+        this.rateLimiter = rateLimiter;
     }
 
     @GetMapping("/models")
@@ -155,6 +159,14 @@ public class PolicyController {
                                KbScope kbScope, java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>> diagnosticsRef,
                                long startedAtNanos) {
         UUID userId = currentUserId(request);
+        if (rateLimiter != null) {
+            var decision = rateLimiter.check(userId, request);
+            if (!decision.allowed()) {
+                Map<String, Object> extra = decision.retryAfterSeconds() > 0
+                        ? Map.of("retryAfterSeconds", decision.retryAfterSeconds()) : null;
+                return runs.rejectNow(decision.code(), decision.message(), extra);
+            }
+        }
         var attributes = new HashMap<String, String>();
         attributes.put("mode", mode);
         attributes.put("model", selected.id());
