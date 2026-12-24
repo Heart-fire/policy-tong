@@ -54,8 +54,10 @@ build/
 ### 前端依赖 ###
 node_modules/
 
-# 评测运行报告不提交
+# 评测运行报告与本地压测工具不提交
 evaluation/reports/
+evaluation/scripts/loadtest.mjs
+src/main/java/io/github/heartfire/policytong/controller/LoadtestController.java
 
 # 内部文档与协作说明不进入开源仓库
 docs/
