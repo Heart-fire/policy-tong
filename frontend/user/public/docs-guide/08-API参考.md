@@ -21,6 +21,34 @@
 
 `kbIds`：逗号分隔的知识库 UUID，可省略；省略时默认检索公开“北京政策库”。一次最多 10 个；包含无权访问/不存在/已删除库时返回 401/403/404。
 
+### 2.1 SSE 事件
+
+| 事件 | 数据 | 说明 |
+| --- | --- | --- |
+| `queue` | `{type:"QUEUED", ahead, position, waitLimitSeconds}` | 进入排队或前方等待人数变化；`ahead` 为前方等待请求数，不含正在运行任务 |
+| `run` | `{runId, type:"RUNNING"}` | 已领取全局名额并开始运行 |
+| `sources` | 证据列表 JSON | 证据编号与来源 |
+| `step` / `research_step` | Agent 步骤 / 研究轮次 | 深度思考过程 |
+| `metrics` | 耗时、token 估算与诊断 | 运行指标 |
+| `persisted` | 保存后的消息 ID | 登录用户会话持久化 |
+| 默认 `message` | 文本增量 | 模型回答内容；错误时为 `{type:"error", code, message, ...}` |
+| `done` | `{status, runId, elapsedMs, reason?, stage?}` | 终态：`COMPLETED` / `INCOMPLETE` / `TIMED_OUT` / `CANCELLED` / `FAILED` 等 |
+| 默认 `message` | `[DONE]` | 流结束标记 |
+
+### 2.2 SSE 错误码
+
+| 错误码 | 场景 | 附加字段 |
+| --- | --- | --- |
+| `RATE_LIMITED` | 公网模式超过 60s 滑动窗口频率上限 | `retryAfterSeconds` |
+| `QUEUE_FULL` | 全局名额已满且等待队列达到上限（默认 20） | - |
+| `QUEUE_TIMEOUT` | 排队超过最长等待时间（默认 120s） | - |
+| `QUEUE_EXPIRED` | 排队项心跳过期或会话锁失效 | - |
+| `CONVERSATION_BUSY` | 同一会话已有请求在排队或运行 | - |
+| `CAPACITY_REACHED` | 本地线程池拒绝（常为线程池配置小于全局并发） | - |
+| `RUNTIME_UNAVAILABLE` | Redis 或运行控制不可用 | - |
+
+运行治理配置与完整流程图见 [15 限流、有界排队与超时治理](15-限流排队与超时治理.md)。
+
 ## 3. 知识库（P0）
 
 | 方法 | 路径 | 权限 | 请求体 |
