@@ -62,7 +62,7 @@ class PolicyEffectivenessTest {
     @Test void validStatusWithoutDatesIsUnknown() {
         var r = PolicyEffectiveness.evaluate("VALID", null, null, DAY);
         assertEquals(PolicyEffectiveness.Status.UNKNOWN, r.status());
-        assertEquals("库内未收录明确时效信息", r.label());
+        assertEquals("资料未收录施行或废止日期", r.label());
     }
 
     @Test void nullStatusAndDatesIsUnknown() {

@@ -38,7 +38,7 @@ test('时效状态文案与样式映射覆盖四种状态', () => {
   assert.equal(effectivenessText({ effectiveStatus: 'EFFECTIVE', effectiveAsOf: '2026-12-16' }), '截至 2026-12-16：已施行')
   assert.equal(effectivenessText({ effectiveStatus: 'NOT_YET_EFFECTIVE', effectiveAsOf: '2026-12-16' }), '截至 2026-12-16：尚未施行')
   assert.equal(effectivenessText({ effectiveStatus: 'ABOLISHED' }), '已废止')
-  assert.equal(effectivenessText({ effectiveStatus: 'UNKNOWN', effectiveAsOf: '2026-12-16' }), '截至 2026-12-16：库内未收录明确时效信息')
+  assert.equal(effectivenessText({ effectiveStatus: 'UNKNOWN', effectiveAsOf: '2026-12-16' }), '截至 2026-12-16：资料未收录施行或废止日期')
   assert.equal(effectivenessText({}), '')
   assert.equal(effectivenessTone({ effectiveStatus: 'EFFECTIVE' }), 'effective')
   assert.equal(effectivenessTone({ effectiveStatus: 'NOT_YET_EFFECTIVE' }), 'pending')

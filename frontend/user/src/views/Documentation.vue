@@ -58,12 +58,11 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Marked } from 'marked'
 import DOMPurify from 'dompurify'
-import mermaid from 'mermaid'
+import { renderMermaidInto } from '../directives/mermaid.js'
 
 const route = useRoute()
 const router = useRouter()
 const marked = new Marked()
-mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default', fontFamily: 'inherit' })
 
 const docGroups = [
   {
@@ -144,18 +143,16 @@ async function renderMermaidBlocks(token) {
   const article = document.querySelector('.docs-article')
   if (!article) return
   const blocks = [...article.querySelectorAll('pre > code.language-mermaid')]
-  let index = 0
   for (const code of blocks) {
     if (token !== loadToken) return
     const pre = code.parentElement
     const source = (code.textContent || '').trim()
     if (!source || !pre) continue
     try {
-      const { svg } = await mermaid.render(`mermaid-svg-${Date.now()}-${index++}`, source)
-      if (token !== loadToken) return
       const wrapper = document.createElement('div')
       wrapper.className = 'mermaid-diagram'
-      wrapper.innerHTML = svg
+      await renderMermaidInto(wrapper, source, 'mermaid-svg')
+      if (token !== loadToken) return
       pre.replaceWith(wrapper)
     } catch (error) {
       // Mermaid 语法异常时保留原始源码块，便于排查

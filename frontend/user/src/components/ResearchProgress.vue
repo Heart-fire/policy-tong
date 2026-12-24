@@ -1,5 +1,5 @@
 <template>
-  <section v-if="pathSteps.length || rounds.length" class="research-progress" aria-label="深度思考过程">
+  <section v-if="pathSteps.length || rounds.length" class="research-progress" :aria-label="isQuickAnswer ? '回答过程' : '深度思考过程'">
     <button
       type="button"
       class="research-overview"
@@ -174,6 +174,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { formatDate, webUrl } from '../utils/evidence.js'
 
 const props = defineProps({
+  mode: { type: String, default: 'research' },
   steps: { type: Array, default: () => [] },
   agentSteps: { type: Array, default: () => [] },
   finished: Boolean,
@@ -181,6 +182,8 @@ const props = defineProps({
   failed: Boolean,
   elapsedSeconds: { type: Number, default: 0 }
 })
+
+const isQuickAnswer = computed(() => props.mode === 'qa')
 
 const outcomeLabels = {
   REVIEW_COMPLETE: '查证已完成',
@@ -252,6 +255,13 @@ const rounds = computed(() => {
 })
 
 const headerTitle = computed(() => {
+  if (isQuickAnswer.value) {
+    if (props.stopped) return '已停止生成'
+    if (props.failed) return '回答生成失败'
+    if (runningStep.value || (!props.finished && !props.stopped && !props.failed && pathSteps.value.length)) return '正在生成回答…'
+    if (pathSteps.value.length) return '回答完成'
+    return '回答路径'
+  }
   if (props.stopped) return '已停止思考'
   if (props.failed) return '思考已中断'
   if (runningStep.value || (!props.finished && !props.stopped && !props.failed && pathSteps.value.length)) return '正在深度思考…'
@@ -276,6 +286,8 @@ const headerMeta = computed(() => {
 const baseLabels = {
   'query-rewrite': '需求梳理',
   'agent-thought': '查证思路',
+  'policy-answer': '政策快速回答',
+  knowledge_hybrid_search: '知识库检索',
   search_knowledge: '知识库检索',
   web_search: '搜索',
   web_fetch: '抓取网页',
@@ -285,19 +297,26 @@ const baseLabels = {
 const runningLabels = {
   'query-rewrite': '正在梳理需求…',
   'agent-thought': '正在思考…',
+  'policy-answer': '正在生成回答…',
+  knowledge_hybrid_search: '正在检索知识库…',
   search_knowledge: '正在检索知识库…',
   web_search: '正在搜索…',
   web_fetch: '正在抓取网页…',
   read_document_chunk: '正在读取原文…'
 }
 
-const toolNames = new Set(['search_knowledge', 'web_search', 'web_fetch', 'read_document_chunk'])
+const toolNames = new Set(['search_knowledge', 'knowledge_hybrid_search', 'web_search', 'web_fetch', 'read_document_chunk'])
 
 function stepTitle(step) {
   if (step.name === 'policy-analysis' || step.name === 'beijing-policy-analysis') {
     if (step.status === 'RUNNING') return '正在深度思考…'
     if (step.status === 'FAILED') return '深度思考失败'
     return '已完成深度思考'
+  }
+  if (step.name === 'policy-answer') {
+    if (step.status === 'RUNNING') return '正在生成回答…'
+    if (step.status === 'FAILED') return '回答生成失败'
+    return '已完成政策快速回答'
   }
   const base = baseLabels[step.name] || step.title || step.name || '步骤'
   if (step.status === 'RUNNING') return runningLabels[step.name] || `正在${base}…`
@@ -313,7 +332,8 @@ function iconPaths(step) {
     case 'query-rewrite': return iconSets.sliders
     case 'agent-thought': return iconSets.bulb
     case 'web_search': return iconSets.globe
-    case 'search_knowledge': return iconSets.search
+    case 'search_knowledge':
+    case 'knowledge_hybrid_search': return iconSets.search
     case 'web_fetch': return iconSets.download
     case 'read_document_chunk': return iconSets.doc
     default: return step.type === 'SKILL' ? iconSets.spark : iconSets.check

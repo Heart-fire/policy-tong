@@ -147,9 +147,9 @@ async function runCase(c, cookie) {
   const sourceIds = new Set((Array.isArray(sources) ? sources : []).map((s) => s.id))
   const invalidCitations = citationIds.filter((id) => !sourceIds.has(id))
   const keywordGroups = c.expectedKeywordGroups || (c.expectedKeywords || []).map((k) => [k])
-  // 去掉 Markdown 强调/行内代码标记，并归一化日期中的空白，避免 **本区**户籍、2026 年 12 月 28 日 这类排版导致关键词漏判
+  // 去掉 Markdown 强调/行内代码标记，并归一化日期和量词中的空白，避免 **本区**户籍、2026 年 12 月 28 日、5 个工作日 这类排版导致关键词漏判
   const keywordText = text.replace(/\*\*|__|`/g, '')
-    .replace(/(\d)\s+(?=[年月日号])/g, '$1')
+    .replace(/(\d)\s+(?=[年月日号个])/g, '$1')
     .replace(/([年月日])\s+(?=\d)/g, '$1')
   const groupResults = keywordGroups.map((group) => {
     const hitBy = group.find((k) => keywordText.includes(k)) || null

@@ -40,7 +40,7 @@ const EFFECTIVENESS_LABELS = {
   EFFECTIVE: '已施行',
   NOT_YET_EFFECTIVE: '尚未施行',
   ABOLISHED: '已废止',
-  UNKNOWN: '库内未收录明确时效信息'
+  UNKNOWN: '资料未收录施行或废止日期'
 }
 
 export function effectivenessText(source = {}) {

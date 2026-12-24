@@ -580,7 +580,12 @@ class PolicyMainFlowTest {
         var system = model.prompt.get().getInstructions().stream().map(m -> m.getText()).reduce("", String::concat);
         assertTrue(system.contains("时效判断规则"));
         assertTrue(system.contains("时效标注（截至 " + first.get("effectiveAsOf") + "） 尚未施行"));
-        assertTrue(system.contains("库内未收录明确时效信息"));
+        assertTrue(system.contains("资料未收录施行或废止日期"));
+        assertTrue(system.contains("不要主动附加时效提示"));
+        assertTrue(system.contains("无法确认现行效力"));
+        assertTrue(system.contains("回答格式规则"));
+        assertTrue(system.contains("不再用文字逐条复述"));
+        assertTrue(system.contains("节点总数控制在 8 个以内"));
     }
 
     @Test void explicitAsOfControlsBoundaryEffectiveness() {
