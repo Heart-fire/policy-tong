@@ -282,7 +282,7 @@ public final class SseRunCoordinator {
             } else {
                 outcome = "FAILED";
                 context.failureReason.compareAndSet(null, e.getClass().getSimpleName());
-                log.warn("运行 {} 失败 stage={} outcome=FAILED：{}", context.lease.runId(), context.stage(), e.getClass().getSimpleName());
+                log.warn("运行 {} 失败 stage={} outcome=FAILED：{}", context.lease.runId(), context.stage(), describeFailure(e));
                 try { context.emit(null, json(Map.of("type", "error", "message", "本次处理失败，请稍后重试。"))); }
                 catch (RuntimeException ignored) { }
             }
@@ -431,6 +431,19 @@ public final class SseRunCoordinator {
             }
             if (failed) cancelQueuedRequest(this, "CANCELLED", true);
         }
+    }
+
+    private static String describeFailure(Throwable error) {
+        StringBuilder text = new StringBuilder();
+        Throwable current = error;
+        for (int depth = 0; current != null && depth < 4; depth++, current = current.getCause()) {
+            if (depth > 0) text.append(" <- ");
+            text.append(current.getClass().getSimpleName());
+            if (current.getMessage() != null && !current.getMessage().isBlank()) {
+                text.append(": ").append(current.getMessage());
+            }
+        }
+        return text.toString();
     }
 
     private String json(Object value) {

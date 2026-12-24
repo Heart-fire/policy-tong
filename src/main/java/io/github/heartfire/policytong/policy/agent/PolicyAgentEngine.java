@@ -388,6 +388,10 @@ public final class PolicyAgentEngine {
                                   long runDeadlineNanos) {
         boolean parallel = invocations.size() > 1 && invocations.stream()
                 .allMatch(item -> item.error() == null && item.tool() != null && item.tool().readOnly());
+        // 只读工具可能正在执行 JDBC 查询；超时/取消时不强制中断虚拟线程，避免 PG JDBC 关闭 socket
+        // 导致 Hikari 把连接标记为 broken。内层 JDBC/HTTP 超时负责让任务在有限时间内自行结束。
+        boolean interruptOnTimeout = invocations.stream()
+                .anyMatch(item -> item.error() == null && item.tool() != null && !item.tool().readOnly());
         var executor = Executors.newVirtualThreadPerTaskExecutor();
         var outcomes = new ArrayList<Outcome>();
         var futures = new ArrayList<Future<Outcome>>();
@@ -413,11 +417,11 @@ public final class PolicyAgentEngine {
                 try {
                     outcomes.add(future.get(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS));
                 } catch (TimeoutException e) {
-                    future.cancel(true);
+                    future.cancel(interruptOnTimeout);
                     outcomes.add(new Outcome(invocation, ToolResult.fail("工具执行超时"),
                             Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadline - started))));
                 } catch (InterruptedException e) {
-                    future.cancel(true);
+                    future.cancel(interruptOnTimeout);
                     Thread.currentThread().interrupt();
                     throw new CancellationException("深度思考已取消");
                 } catch (ExecutionException e) {
@@ -427,8 +431,9 @@ public final class PolicyAgentEngine {
             }
             return outcomes;
         } finally {
-            futures.forEach(future -> future.cancel(true));
-            executor.shutdownNow();
+            futures.forEach(future -> future.cancel(interruptOnTimeout));
+            if (interruptOnTimeout) executor.shutdownNow();
+            else executor.shutdown();
         }
     }
 
