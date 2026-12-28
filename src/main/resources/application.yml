@@ -4,6 +4,13 @@ spring:
   profiles:
     # 默认使用 local 配置，使用者复制项目后只需要配置 application-local.yml 或环境变量。
     active: local
+  datasource:
+    hikari:
+      # 10 个并发生成名额 × 每请求最多 3 路并行检索（改写向量/原问题向量/关键词）；
+      # 连接池按峰值需求对齐，避免压测时连接等待；可按数据库规格用环境变量调整。
+      maximum-pool-size: ${POLICY_DB_POOL_SIZE:30}
+      minimum-idle: ${POLICY_DB_MIN_IDLE:10}
+      connection-timeout: ${POLICY_DB_CONNECTION_TIMEOUT_MS:5000}
   servlet:
     multipart:
       max-file-size: 20MB
