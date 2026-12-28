@@ -1,10 +1,8 @@
 package io.github.heartfire.policytong.crawler.manifest;
 
-import io.github.heartfire.policytong.crawler.storage.CrawlKeys;
 import io.github.heartfire.policytong.crawler.storage.CrawlObjectStore;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 
 /** 抓取产物写入对象存储：raw 原件按内容哈希寻址，normalized 按来源/批次/条目存放。 */
 public final class CrawlArtifacts {
@@ -53,14 +51,6 @@ public final class CrawlArtifacts {
         return new Stored(key, sha256(bytes), bytes.length);
     }
 
-    public static String textKey(byte[] bytes) {
-        return sha256(bytes);
-    }
-
-    public static byte[] utf8(String value) {
-        return value.getBytes(StandardCharsets.UTF_8);
-    }
-
     private static String safeSegment(String value) {
         if (value == null || !value.matches("[A-Za-z0-9_.-]{1,160}")) {
             throw new IllegalArgumentException("路径片段无效：" + value);
@@ -68,7 +58,4 @@ public final class CrawlArtifacts {
         return value;
     }
 
-    public static String normalizeKey(String key) {
-        return CrawlKeys.normalizeKey(key);
-    }
 }

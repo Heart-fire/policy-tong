@@ -378,11 +378,6 @@ public final class BjPersonalAdapter implements SiteAdapter {
         throw last == null ? new SiteFetchException(SiteFetchException.ErrorType.NETWORK, "请求失败") : last;
     }
 
-    private void sleepInterval() throws InterruptedException {
-        long ms = Math.max(0, config.intervalMinMs());
-        if (ms > 0) Thread.sleep(ms);
-    }
-
     private static String enc(String value) {
         return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8);
     }

@@ -28,7 +28,7 @@ public class CrawlerStorageConfiguration {
     }
 
     @Bean
-    CrawlManifestWriter crawlManifestWriter(CrawlObjectStore store) {
-        return new CrawlManifestWriter(store);
+    CrawlManifestWriter crawlManifestWriter() {
+        return new CrawlManifestWriter();
     }
 }

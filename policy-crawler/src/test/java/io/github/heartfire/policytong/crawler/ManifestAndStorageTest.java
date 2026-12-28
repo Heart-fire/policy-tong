@@ -21,7 +21,7 @@ class ManifestAndStorageTest {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
-    void writesManifestJsonlAndBatchSummaryWithBeijingFields() throws Exception {
+    void storesRawAndNormalizedArtifactsAndSerializesEntry() throws Exception {
         var store = new LocalCrawlObjectStore(root.resolve("store"));
         var artifacts = new CrawlArtifacts(store);
         byte[] page = "<html><body>北京市政策正文</body></html>".getBytes(StandardCharsets.UTF_8);
@@ -36,6 +36,8 @@ class ManifestAndStorageTest {
         assertEquals("raw/files/" + rawDoc.sha256() + ".bin", rawDoc.key());
         assertEquals("normalized/beijing-gov-policy/bj-latest100-001/4400940.html", normalizedHtml.key());
         assertEquals("normalized/beijing-gov-policy/bj-latest100-001/4400940.md", markdown.key());
+        assertArrayEquals(page, store.get(rawPage.key()));
+        assertArrayEquals(doc, store.get(rawDoc.key()));
 
         var entry = new CaptureManifestV2.Entry(
                 CaptureManifestV2.SCHEMA_VERSION, "beijing-gov-policy", "bj-latest100-001", "4400940",
@@ -51,59 +53,26 @@ class ManifestAndStorageTest {
                         "附件：补贴标准", "https://www.beijing.gov.cn/P020.doc", "https://www.beijing.gov.cn/P020.doc",
                         "annex", "application/msword", "success", rawDoc.key(), rawDoc.sha256(), rawDoc.size(),
                         "2026-12-15T10:00:01+08:00", null)),
-                Map.of());
-        var writer = new CrawlManifestWriter(store);
-        String manifestKey = writer.writeManifest("beijing-gov-policy", "bj-latest100-001", List.of(entry));
-        String batchKey = writer.writeBatchSummary(new CaptureManifestV2.BatchSummary(
-                "2.0", "beijing-gov-policy", "bj-latest100-001", "bjpolicy", 100, 1, 1, 0, 0, 1,
-                "SUCCESS", "2026-12-15T10:00:00+08:00", "2026-12-15T10:00:10+08:00", manifestKey, null));
-
-        assertEquals("capture/beijing-gov-policy/bj-latest100-001/manifest.jsonl", manifestKey);
-        assertEquals("capture/beijing-gov-policy/bj-latest100-001/batch.json", batchKey);
-        String line = new String(store.get(manifestKey), StandardCharsets.UTF_8).strip();
-        JsonNode parsed = mapper.readTree(line);
+                Map.of("parserRecipe", "bjpolicy-detail-v1"));
+        JsonNode parsed = mapper.readTree(mapper.writeValueAsString(entry));
         assertEquals("2.0", parsed.path("schema_version").asText());
         assertEquals("4400940", parsed.path("external_id").asText());
         assertEquals("京政发〔2026〕1号", parsed.path("document_no").asText());
         assertEquals("VALID", parsed.path("validity_status").asText());
         assertEquals("raw/files/" + rawDoc.sha256() + ".bin", parsed.path("links").get(0).path("raw_path").asText());
-        assertEquals("annex", parsed.path("links").get(0).path("relation_hint").asText());
-        assertFalse(parsed.path("links").get(0).has("error_message"));
-        JsonNode batch = mapper.readTree(store.get(batchKey));
-        assertEquals(1, batch.path("total").asInt());
-        assertEquals("SUCCESS", batch.path("status").asText());
+        assertEquals("bjpolicy-detail-v1", parsed.path("extra").path("parserRecipe").asText());
+        assertTrue(parsed.path("links").get(0).path("error_message").isNull()
+                || parsed.path("links").get(0).path("error_message").isMissingNode());
     }
 
     @Test
     void rejectsUnsafeKeysAndInvalidIdentifiers() throws Exception {
-        var store = new LocalCrawlObjectStore(root.resolve("store2"));
-        assertThrows(IllegalArgumentException.class, () -> store.put("../escape.txt", new byte[]{1}, "text/plain"));
-        var writer = new CrawlManifestWriter(store, mapper);
+        var writer = new CrawlManifestWriter();
+        assertEquals("capture/beijing-gov-policy/bj-latest100-001/manifest.jsonl",
+                writer.manifestKey("beijing-gov-policy", "bj-latest100-001"));
         assertThrows(IllegalArgumentException.class, () -> writer.manifestKey("bad/source", "batch"));
         assertThrows(IllegalArgumentException.class, () -> writer.manifestKey("good", "bad batch"));
-    }
-
-    @Test
-    void writesChangeSummaryAlongsideManifest() throws Exception {
-        var store = new LocalCrawlObjectStore(root.resolve("store3"));
-        var writer = new CrawlManifestWriter(store, mapper);
-        var item = new CaptureManifestV2.ChangedItem("4400940",
-                "https://www.beijing.gov.cn/zhengce/zhengcefagui/202601/t20260105_4400940.html",
-                "北京市测试政策", "京政发〔2026〕1号", "2026-01-05", "CHANGED", "a".repeat(64),
-                List.of("contentMd5", "title"));
-        var summary = new CaptureManifestV2.ChangeSummary(CaptureManifestV2.CHANGE_SCHEMA_VERSION,
-                "beijing-gov-policy", "bj-change-002", "bjpolicy",
-                "capture/beijing-gov-policy/bj-change-002/manifest.jsonl", "2026-12-16T10:00:00+08:00",
-                0, 1, 1, List.of(item));
-        String key = writer.writeChangeSummary(summary);
-        assertEquals("capture/beijing-gov-policy/bj-change-002/changes.json", key);
-        assertEquals(key, writer.changesKey("beijing-gov-policy", "bj-change-002"));
-        JsonNode parsed = mapper.readTree(store.get(key));
-        assertEquals("1.0", parsed.path("schema_version").asText());
-        assertEquals(1, parsed.path("changed_count").asInt());
-        assertEquals(1, parsed.path("unchanged_count").asInt());
-        assertEquals(1, parsed.path("items").size());
-        assertEquals("CHANGED", parsed.path("items").get(0).path("change_type").asText());
-        assertEquals("contentMd5", parsed.path("items").get(0).path("changed_fields").get(0).asText());
+        var store = new LocalCrawlObjectStore(root.resolve("store2"));
+        assertThrows(IllegalArgumentException.class, () -> store.put("../escape.txt", new byte[]{1}, "text/plain"));
     }
 }

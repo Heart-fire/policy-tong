@@ -25,11 +25,6 @@ public final class CaptureManifestV2 {
                         String document_species, String content_md5, RawPage raw_page, StoredRef normalized_html,
                         StoredRef markdown, List<Link> links, Map<String, Object> extra) { }
 
-    public record BatchSummary(String schema_version, String source_id, String batch_id, String site_code,
-                               int target_limit, int total, int success, int failed, int skipped,
-                               int attachment_count, String status, String started_at, String finished_at,
-                               String manifest_key, String note) { }
-
     /** 批次变更清单 changes.json：供 main 应用按批消费新增/变更条目，不共享数据库。 */
     public static final String CHANGE_SCHEMA_VERSION = "1.0";
 
