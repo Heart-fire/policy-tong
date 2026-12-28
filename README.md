@@ -20,13 +20,24 @@
 
 ## 📸 界面预览
 
-**用户端 · 政策问答与引用溯源**（首页 / 带引用回答 / 原文高亮）
+**用户端 · 政策问答与引用溯源**（申请流程图 / 引用原文高亮 / 资格初核对照表 / 深度思考材料清单）
 
-![政策通用户端亮点：政策问答首页、逐条标注来源编号的回答、点击引用后的原文高亮溯源](assets/screenshots/home.png)
+![政策通用户端亮点：Mermaid 彩色流程图展示申请流程、点击引用查看原文高亮、资格初核条件对照表、深度思考材料清单与证据缺口](assets/screenshots/home.png)
 
 **管理后台 · 数据概览与采集全链路**（数据概览 / 数据采集 / 知识库）
 
 ![政策通管理后台亮点：数据概览、数据采集站点详情三阶段进度、知识库文档管理](assets/screenshots/admin.png)
+
+## 📚 文档目录
+
+本地启动后在用户端查看在线文档（默认首页）：[产品介绍](http://127.0.0.1:3000/docs/01-%E4%BA%A7%E5%93%81%E4%BB%8B%E7%BB%8D)（`http://127.0.0.1:3000/docs/01-产品介绍`）
+
+| 分类 | 文档 |
+| --- | --- |
+| **快速开始** | [01 产品介绍](frontend/user/public/docs-guide/01-产品介绍.md) · [02 安装部署与快速开始](frontend/user/public/docs-guide/02-安装部署与快速开始.md) |
+| **架构与流程** | [03 总体架构](frontend/user/public/docs-guide/03-总体架构.md) · [04 文档入库与检索问答](frontend/user/public/docs-guide/04-文档入库与检索问答.md) · [05 知识库与权限管理](frontend/user/public/docs-guide/05-知识库与权限管理.md) · [06 异步任务与运行治理](frontend/user/public/docs-guide/06-异步任务与运行治理.md) · [09 知识库文档生命周期](frontend/user/public/docs-guide/09-知识库文档生命周期.md) · [10 文档详情与分块管理](frontend/user/public/docs-guide/10-文档详情与分块管理.md) · [11 检索诊断与知识库评测](frontend/user/public/docs-guide/11-检索诊断与知识库评测.md) · [12 快速问答性能优化](frontend/user/public/docs-guide/12-快速问答性能优化.md) · [13 提示词与工具调用](frontend/user/public/docs-guide/13-提示词与工具调用.md) · [14 深度思考 Agent 全流程](frontend/user/public/docs-guide/14-深度思考Agent流程.md) · [15 限流、有界排队与超时治理](frontend/user/public/docs-guide/15-限流排队与超时治理.md) |
+| **评测与参考** | [07 评测与验证](frontend/user/public/docs-guide/07-评测与验证.md) · [08 API 参考](frontend/user/public/docs-guide/08-API参考.md) |
+| **文档说明** | [docs-guide 目录说明](frontend/user/public/docs-guide/README.md) |
 
 ## ✨ 核心亮点
 
