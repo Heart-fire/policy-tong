@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.heartfire.policytong.crawler.manifest.CaptureManifestV2;
 import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
 import io.github.heartfire.policytong.crawler.site.CrawlMetricsContext;
+import io.github.heartfire.policytong.crawler.site.RetryBackoff;
 import io.github.heartfire.policytong.crawler.site.SiteAdapter;
 import io.github.heartfire.policytong.crawler.site.SiteFetchException;
 import io.github.heartfire.policytong.crawler.site.bjpolicy.HttpTransport;
@@ -155,6 +156,7 @@ public final class BjPersonalAdapter implements SiteAdapter {
         reconcile.put("columnTotal", all.size());
         reconcile.put("filteredSubjects", subjects.size());
         reconcile.put("modalSubjects", modalSubjects);
+        reconcile.put("directSubjects", subjects.size() - modalSubjects);
         reconcile.put("skippedDirect", skippedDirect);
         reconcile.put("districtTotalSum", districtTotalSum);
         reconcile.put("discoveredDocs", discoveredDocs);
@@ -262,7 +264,7 @@ public final class BjPersonalAdapter implements SiteAdapter {
             last = error;
             if (error.errorType() == SiteFetchException.ErrorType.HTTP_4XX
                     || error.errorType() == SiteFetchException.ErrorType.PARSE || attempt >= 3) throw error;
-            sleepInterval();
+            RetryBackoff.sleep(attempt, error.errorType(), Math.max(200, config.intervalMinMs()));
         }
         throw last == null ? new SiteFetchException(SiteFetchException.ErrorType.NETWORK, "banshi 请求失败") : last;
     }
@@ -371,7 +373,7 @@ public final class BjPersonalAdapter implements SiteAdapter {
             }
             last = error;
             if (error.errorType() == SiteFetchException.ErrorType.HTTP_4XX || attempt >= 3) throw error;
-            sleepInterval();
+            RetryBackoff.sleep(attempt, error.errorType(), Math.max(200, config.intervalMinMs()));
         }
         throw last == null ? new SiteFetchException(SiteFetchException.ErrorType.NETWORK, "请求失败") : last;
     }

@@ -1,5 +1,6 @@
 package io.github.heartfire.policytong.crawler.site.bjpolicy;
 
+import io.github.heartfire.policytong.crawler.site.AdaptiveThrottle;
 import io.github.heartfire.policytong.crawler.site.SiteFetchException;
 
 import java.io.IOException;
@@ -10,10 +11,9 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongSupplier;
 
-/** 站点 HTTP 访问：仅允许配置的官方域名，随机限速，正常 TLS 校验（不绕过证书）。 */
+/** 站点 HTTP 访问：仅允许配置的官方域名，按域名自适应限速（AIMD+抖动），正常 TLS 校验（不绕过证书）。 */
 public final class JdkHttpTransport implements HttpTransport {
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
@@ -21,9 +21,7 @@ public final class JdkHttpTransport implements HttpTransport {
     private final Set<String> allowedHosts;
     private final long timeoutMs;
     private final HttpClient client;
-    private final LongSupplier intervalMinMs;
-    private final LongSupplier intervalMaxMs;
-    private long lastRequestNanos;
+    private final AdaptiveThrottle throttle;
 
     public JdkHttpTransport(Set<String> allowedHosts, long timeoutMs, LongSupplier intervalMinMs,
                             LongSupplier intervalMaxMs) {
@@ -39,8 +37,11 @@ public final class JdkHttpTransport implements HttpTransport {
         this.allowedHosts = Set.copyOf(allowedHosts);
         this.timeoutMs = timeoutMs;
         this.client = client;
-        this.intervalMinMs = intervalMinMs;
-        this.intervalMaxMs = intervalMaxMs;
+        this.throttle = new AdaptiveThrottle(() -> {
+            long min = Math.max(0, intervalMinMs.getAsLong());
+            long max = Math.max(min, intervalMaxMs.getAsLong());
+            return min + (max - min) / 2;
+        }, 30_000);
     }
 
     public JdkHttpTransport(BeijingConfig config) {
@@ -65,20 +66,29 @@ public final class JdkHttpTransport implements HttpTransport {
     @Override
     public synchronized HttpTransport.Response get(String url) throws IOException, InterruptedException {
         URI uri = validate(url);
-        throttle();
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        throttle.acquire(host);
         HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofMillis(timeoutMs))
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "*/*")
                 .GET().build();
-        return send(request);
+        try {
+            HttpTransport.Response response = send(request);
+            throttle.onResponse(host, response.status());
+            return response;
+        } catch (SiteFetchException e) {
+            throttle.onError(host);
+            throw e;
+        }
     }
 
     @Override
     public synchronized HttpTransport.Response postForm(String url, String formBody)
             throws IOException, InterruptedException {
         URI uri = validate(url);
-        throttle();
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        throttle.acquire(host);
         HttpRequest request = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofMillis(timeoutMs))
                 .header("User-Agent", USER_AGENT)
@@ -86,7 +96,14 @@ public final class JdkHttpTransport implements HttpTransport {
                 .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 .POST(HttpRequest.BodyPublishers.ofString(formBody == null ? "" : formBody))
                 .build();
-        return send(request);
+        try {
+            HttpTransport.Response response = send(request);
+            throttle.onResponse(host, response.status());
+            return response;
+        } catch (SiteFetchException e) {
+            throttle.onError(host);
+            throw e;
+        }
     }
 
     private HttpTransport.Response send(HttpRequest request) throws IOException, InterruptedException {
@@ -115,14 +132,4 @@ public final class JdkHttpTransport implements HttpTransport {
         return uri;
     }
 
-    private void throttle() throws InterruptedException {
-        long min = Math.max(0, intervalMinMs.getAsLong());
-        long max = Math.max(min, intervalMaxMs.getAsLong());
-        long waitMs = min == max ? min : ThreadLocalRandom.current().nextLong(min, max + 1);
-        long waitNanos = waitMs * 1_000_000L - (System.nanoTime() - lastRequestNanos);
-        if (lastRequestNanos != 0 && waitNanos > 0) {
-            Thread.sleep(waitNanos / 1_000_000L, (int) (waitNanos % 1_000_000L));
-        }
-        lastRequestNanos = System.nanoTime();
-    }
 }

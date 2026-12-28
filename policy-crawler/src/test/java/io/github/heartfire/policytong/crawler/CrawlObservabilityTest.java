@@ -1,6 +1,7 @@
 package io.github.heartfire.policytong.crawler;
 
 import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
+import io.github.heartfire.policytong.crawler.site.AdaptiveThrottle;
 import io.github.heartfire.policytong.crawler.site.CrawlMetricsContext;
 import io.github.heartfire.policytong.crawler.site.SiteAdapter;
 import io.github.heartfire.policytong.crawler.site.SiteFetchException;
@@ -29,6 +30,20 @@ class CrawlObservabilityTest {
     private static final String API_BASE = "https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/";
     private static final String GUIDE_URL =
             "https://banshi.beijing.gov.cn/pubtask/task/1/110101000000/8aeafcf7-4a54-449c-8ada-f2099df211e2.html?locationCode=110101000000";
+
+    @Test
+    void adaptiveThrottleBacksOffOnBlockedAndRecoversOnSuccess() {
+        AdaptiveThrottle throttle = new AdaptiveThrottle(() -> 10, 1_000);
+        assertEquals(10, throttle.currentDelayMs("example.test"));
+        throttle.onBlocked("example.test");
+        assertEquals(20, throttle.currentDelayMs("example.test"));
+        throttle.onResponse("example.test", 429);
+        assertEquals(40, throttle.currentDelayMs("example.test"));
+        throttle.onSuccess("example.test");
+        assertEquals(32, throttle.currentDelayMs("example.test"));
+        // 不同域名互不影响
+        assertEquals(10, throttle.currentDelayMs("other.test"));
+    }
 
     @Test
     void blockedListRetriesAndRecordsBlockedErrorMetrics() throws Exception {

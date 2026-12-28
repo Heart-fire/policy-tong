@@ -3,6 +3,7 @@ package io.github.heartfire.policytong.crawler.site.bjpolicy;
 import io.github.heartfire.policytong.crawler.manifest.CaptureManifestV2;
 import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
 import io.github.heartfire.policytong.crawler.site.CrawlMetricsContext;
+import io.github.heartfire.policytong.crawler.site.RetryBackoff;
 import io.github.heartfire.policytong.crawler.site.SiteAdapter;
 import io.github.heartfire.policytong.crawler.site.SiteFetchException;
 import org.slf4j.Logger;
@@ -240,15 +241,12 @@ public final class BeijingPolicyAdapter implements SiteAdapter {
                     error.errorType().name(), 0);
             lastError = error;
             if (error.errorType() == SiteFetchException.ErrorType.HTTP_4XX || attempt >= 3) break;
-            long retryIntervalMs = currentIntervalMs();
-            if (retryIntervalMs > 0) {
-                try {
-                    Thread.sleep(retryIntervalMs);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    return new ProcessedAttachment(candidate, "failed", null, null, null, null,
-                            null, "下载被中断", "NETWORK", null);
-                }
+            try {
+                RetryBackoff.sleep(attempt, error.errorType(), currentIntervalMs());
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return new ProcessedAttachment(candidate, "failed", null, null, null, null,
+                        null, "下载被中断", "NETWORK", null);
             }
         }
         String message = lastError == null ? "下载失败" : lastError.getClass().getSimpleName() + ": " + lastError.getMessage();
@@ -285,15 +283,12 @@ public final class BeijingPolicyAdapter implements SiteAdapter {
             }
             last = error;
             if (error.errorType() == SiteFetchException.ErrorType.HTTP_4XX || attempt >= 3) throw error;
-            throttle();
+            RetryBackoff.sleep(attempt, error.errorType(), currentIntervalMs());
         }
         throw last == null ? new SiteFetchException(SiteFetchException.ErrorType.NETWORK, "请求失败") : last;
     }
 
-    private void throttle() throws InterruptedException {
-        long intervalMs = currentIntervalMs();
-        if (intervalMs > 0) Thread.sleep(intervalMs);
-    }
+
 
     private long currentIntervalMs() {
         return Math.max(0, intervalMsSupplier == null ? config.intervalMinMs() : intervalMsSupplier.getAsLong());
