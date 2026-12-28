@@ -1719,9 +1719,9 @@ const hasConversation = computed(() =>
   messages.value.some((message) => message.isUser)
 )
 const suggestions = [
-  '海淀区灵活就业社保补贴，线下办理要带什么材料？',
-  '灵活就业社保补贴的申请条件有哪些？',
-  '旧办法废止后，已经领取的补贴还能继续领吗？'
+  '北京市育儿补贴怎么申领？补贴标准是多少？',
+  '2026年北京市汽车以旧换新补贴怎么申请？需要哪些材料？',
+  '北京市高龄津贴发放方式有什么变化？调整后怎么领取？'
 ]
 const writingSuggestions = [
   '起草一份社区政策宣讲会的通知',
