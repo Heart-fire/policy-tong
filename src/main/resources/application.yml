@@ -21,13 +21,6 @@ spring:
         options:
           model: ${POLICY_EMBEDDING_MODEL:text-embedding-v4}
           dimensions: ${POLICY_EMBEDDING_DIMENSIONS:1024}
-    vectorstore:
-      pgvector:
-        initialize-schema: true
-        index-type: HNSW
-        dimensions: 1536
-        distance-type: COSINE_DISTANCE
-        max-document-batch-size: 10000
 
 # 问答统一使用 PostgreSQL + pgvector 资料库，不再默认落回旧内存向量库。
 policy:

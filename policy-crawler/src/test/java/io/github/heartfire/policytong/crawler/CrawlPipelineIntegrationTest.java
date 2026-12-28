@@ -137,16 +137,26 @@ class CrawlPipelineIntegrationTest {
         assertEquals(1, atts.size());
         assertEquals("SUCCESS", atts.get(0).downloadStatus());
 
-        String manifest = new String(store.get(result.manifestKey()), StandardCharsets.UTF_8);
-        String[] lines = manifest.strip().split("\n");
-        assertEquals(2, lines.length);
-        JsonNode first = mapper.readTree(lines[0]);
+        var rows = jdbc.queryForList("""
+                SELECT entry_json::text FROM policy_crawl.t_capture_manifest_entry
+                WHERE source_id = ? AND batch_id = ? ORDER BY id
+                """, String.class, "beijing-gov-policy", "bj-pipeline-001");
+        assertEquals(2, rows.size());
+        JsonNode first = mapper.readTree(rows.get(0));
         assertEquals("2.0", first.path("schema_version").asText());
         assertEquals("beijing-gov-policy", first.path("source_id").asText());
         assertEquals("bj-pipeline-001", first.path("batch_id").asText());
         assertEquals("VALID", first.path("validity_status").asText());
         assertTrue(first.path("links").get(0).path("raw_sha256").asText().length() == 64);
-        assertTrue(store.exists("capture/beijing-gov-policy/bj-pipeline-001/batch.json"));
+        assertTrue(first.path("normalized_html").path("path").asText().endsWith(".html"));
+        assertTrue(first.path("markdown").path("path").asText().endsWith(".md"));
+        var summary = jdbc.queryForMap("""
+                SELECT total, success, failed, status FROM policy_crawl.t_capture_manifest
+                WHERE source_id = ? AND batch_id = ?
+                """, "beijing-gov-policy", "bj-pipeline-001");
+        assertEquals(2, ((Number) summary.get("total")).intValue());
+        assertEquals(2, ((Number) summary.get("success")).intValue());
+        assertEquals("SUCCESS", summary.get("status"));
         JsonNode report = mapper.readTree(service.findRun(run.id()).orElseThrow().reportJson());
         assertEquals(result.manifestKey(), report.path("manifestKey").asText());
         assertEquals(2, report.path("success").asInt());
@@ -225,25 +235,37 @@ class CrawlPipelineIntegrationTest {
         assertEquals(0, secondReport.path("newCount").asInt());
         assertEquals(1, secondReport.path("changedCount").asInt());
         assertEquals(1, secondReport.path("unchangedCount").asInt());
-        String firstChangesKey = "capture/beijing-gov-policy/bj-change-001/changes.json";
-        JsonNode firstChanges = mapper.readTree(store.get(firstChangesKey));
-        assertEquals(2, firstChanges.path("new_count").asInt());
-        assertEquals(2, firstChanges.path("items").size());
-        assertTrue(firstChanges.path("items").get(0).path("change_type").asText().equals("NEW"));
-        String secondChangesKey = "capture/beijing-gov-policy/bj-change-002/changes.json";
-        assertTrue(store.exists(secondChangesKey));
-        JsonNode secondChanges = mapper.readTree(store.get(secondChangesKey));
-        assertEquals("capture/beijing-gov-policy/bj-change-002/manifest.jsonl", secondChanges.path("manifest_key").asText());
-        assertEquals(0, secondChanges.path("new_count").asInt());
-        assertEquals(1, secondChanges.path("changed_count").asInt());
-        assertEquals(1, secondChanges.path("unchanged_count").asInt());
-        assertEquals(1, secondChanges.path("items").size());
-        JsonNode changedItem = secondChanges.path("items").get(0);
-        assertEquals("4400940", changedItem.path("external_id").asText());
-        assertEquals("CHANGED", changedItem.path("change_type").asText());
-        boolean hasContentMd5 = false;
-        for (JsonNode field : changedItem.path("changed_fields")) if ("contentMd5".equals(field.asText())) hasContentMd5 = true;
-        assertTrue(hasContentMd5);
+        Integer firstNew = jdbc.queryForObject("""
+                SELECT count(*) FROM policy_crawl.t_capture_manifest_entry
+                WHERE source_id = ? AND batch_id = ? AND change_type = 'NEW'
+                """, Integer.class, "beijing-gov-policy", "bj-change-001");
+        assertEquals(2, firstNew);
+        var firstSummary = jdbc.queryForMap("""
+                SELECT new_count, changed_count, unchanged_count FROM policy_crawl.t_capture_manifest
+                WHERE source_id = ? AND batch_id = ?
+                """, "beijing-gov-policy", "bj-change-001");
+        assertEquals(2, ((Number) firstSummary.get("new_count")).intValue());
+        assertEquals(0, ((Number) firstSummary.get("changed_count")).intValue());
+        assertEquals(0, ((Number) firstSummary.get("unchanged_count")).intValue());
+
+        var secondSummary = jdbc.queryForMap("""
+                SELECT new_count, changed_count, unchanged_count FROM policy_crawl.t_capture_manifest
+                WHERE source_id = ? AND batch_id = ?
+                """, "beijing-gov-policy", "bj-change-002");
+        assertEquals(0, ((Number) secondSummary.get("new_count")).intValue());
+        assertEquals(1, ((Number) secondSummary.get("changed_count")).intValue());
+        assertEquals(1, ((Number) secondSummary.get("unchanged_count")).intValue());
+        var secondEntries = jdbc.queryForList("""
+                SELECT external_id, change_type, changed_fields::text AS changed_fields
+                FROM policy_crawl.t_capture_manifest_entry
+                WHERE source_id = ? AND batch_id = ? ORDER BY external_id
+                """, "beijing-gov-policy", "bj-change-002");
+        assertEquals(2, secondEntries.size());
+        var changedRow = secondEntries.stream().filter(r -> "4400940".equals(r.get("external_id"))).findFirst().orElseThrow();
+        assertEquals("CHANGED", changedRow.get("change_type"));
+        assertTrue(String.valueOf(changedRow.get("changed_fields")).contains("contentMd5"));
+        var unchangedRow = secondEntries.stream().filter(r -> "4400800".equals(r.get("external_id"))).findFirst().orElseThrow();
+        assertEquals("UNCHANGED", unchangedRow.get("change_type"));
         assertEquals(first.runId(), secondReport.path("compareRunId").asLong());
         assertEquals(2, service.countPolicies("bjpolicy"));
         var policies = service.listPolicies("bjpolicy", 10, 0);

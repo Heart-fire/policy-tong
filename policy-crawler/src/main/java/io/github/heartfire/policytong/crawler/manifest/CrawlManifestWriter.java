@@ -1,63 +1,9 @@
 package io.github.heartfire.policytong.crawler.manifest;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.heartfire.policytong.crawler.storage.CrawlObjectStore;
-
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.List;
-
-/** 把抓取结果写成 Capture Manifest v2（JSONL）与批次统计 batch.json。 */
+/** 批次清单逻辑路径：清单已改为写 t_capture_manifest* 数据库表，这里仅保留逻辑 key 规则。 */
 public final class CrawlManifestWriter {
-    private final CrawlObjectStore store;
-    private final ObjectMapper mapper;
-
-    public CrawlManifestWriter(CrawlObjectStore store) {
-        this(store, new ObjectMapper().setSerializationInclusion(JsonInclude.Include.NON_NULL));
-    }
-
-    public CrawlManifestWriter(CrawlObjectStore store, ObjectMapper mapper) {
-        if (store == null) throw new IllegalArgumentException("对象存储不能为空");
-        this.store = store;
-        this.mapper = mapper;
-    }
-
     public String manifestKey(String sourceId, String batchId) {
         return "capture/" + segment(sourceId) + "/" + segment(batchId) + "/manifest.jsonl";
-    }
-
-    public String batchKey(String sourceId, String batchId) {
-        return "capture/" + segment(sourceId) + "/" + segment(batchId) + "/batch.json";
-    }
-
-    public String changesKey(String sourceId, String batchId) {
-        return "capture/" + segment(sourceId) + "/" + segment(batchId) + "/changes.json";
-    }
-
-    public String writeManifest(String sourceId, String batchId, List<CaptureManifestV2.Entry> entries)
-            throws IOException {
-        StringBuilder lines = new StringBuilder();
-        for (CaptureManifestV2.Entry entry : entries) {
-            lines.append(mapper.writeValueAsString(entry)).append('\n');
-        }
-        String key = manifestKey(sourceId, batchId);
-        store.put(key, lines.toString().getBytes(StandardCharsets.UTF_8), "application/x-ndjson; charset=utf-8");
-        return key;
-    }
-
-    public String writeBatchSummary(CaptureManifestV2.BatchSummary summary) throws IOException {
-        String key = batchKey(summary.source_id(), summary.batch_id());
-        store.put(key, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(summary)
-                .getBytes(StandardCharsets.UTF_8), "application/json; charset=utf-8");
-        return key;
-    }
-
-    public String writeChangeSummary(CaptureManifestV2.ChangeSummary summary) throws IOException {
-        String key = changesKey(summary.source_id(), summary.batch_id());
-        store.put(key, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(summary)
-                .getBytes(StandardCharsets.UTF_8), "application/json; charset=utf-8");
-        return key;
     }
 
     private static String segment(String value) {

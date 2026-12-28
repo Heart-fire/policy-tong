@@ -121,8 +121,17 @@ class BeijingPolicyAdapterTest {
 
         var store = new LocalCrawlObjectStore(root.resolve("store"));
         assertTrue(store.exists(entry.raw_page().raw_path()));
-        assertNull(entry.normalized_html());
-        assertNull(entry.markdown());
+        assertNotNull(entry.normalized_html());
+        assertNotNull(entry.markdown());
+        assertTrue(store.exists(entry.normalized_html().path()));
+        assertTrue(store.exists(entry.markdown().path()));
+        String normalizedHtml = new String(store.get(entry.normalized_html().path()), StandardCharsets.UTF_8);
+        assertTrue(normalizedHtml.contains("<article>"));
+        assertTrue(normalizedHtml.contains("正文第一段"));
+        String markdown = new String(store.get(entry.markdown().path()), StandardCharsets.UTF_8);
+        assertTrue(markdown.contains("正文第一段"));
+        assertTrue(markdown.contains("{{attachment:"));
+        assertEquals("bjpolicy-detail-v1", entry.extra().get("parserRecipe"));
         assertArrayEquals(docBytes, store.get(doc.raw_path()));
         assertArrayEquals(imageBytes, store.get(image.raw_path()));
     }

@@ -6,9 +6,10 @@ import io.github.heartfire.policytong.crawler.domain.CrawlModels;
 import io.github.heartfire.policytong.crawler.manifest.CaptureManifestRepository;
 import io.github.heartfire.policytong.crawler.manifest.CaptureManifestV2;
 import io.github.heartfire.policytong.crawler.manifest.CrawlManifestWriter;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.BeijingConfig;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.BeijingPolicyAdapter;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.BeijingPolicyModels;
+import io.github.heartfire.policytong.crawler.site.CrawlMetricsContext;
+import io.github.heartfire.policytong.crawler.site.SiteAdapter;
+import io.github.heartfire.policytong.crawler.site.SiteFetchException;
+import io.github.heartfire.policytong.crawler.site.SiteAdapterRegistry;
 import io.github.heartfire.policytong.crawler.storage.CrawlKeys;
 import io.github.heartfire.policytong.crawler.storage.CrawlObjectStore;
 import org.slf4j.Logger;
@@ -38,23 +39,21 @@ public class CrawlPipeline {
                               String manifestKey, String message) { }
 
     private final CrawlRunService service;
-    private final BeijingPolicyAdapter adapter;
+    private final SiteAdapterRegistry registry;
     private final CrawlManifestWriter manifestWriter;
     private final CrawlObjectStore store;
-    private final BeijingConfig config;
     private final ObjectMapper mapper;
     private final ChangeDetector changeDetector;
     private final VectorTriggerService vectorTrigger;
     private final CaptureManifestRepository manifestRepository;
 
-    public CrawlPipeline(CrawlRunService service, BeijingPolicyAdapter adapter, CrawlManifestWriter manifestWriter,
-                         CrawlObjectStore store, BeijingConfig config, ObjectMapper mapper,
+    public CrawlPipeline(CrawlRunService service, SiteAdapterRegistry registry, CrawlManifestWriter manifestWriter,
+                         CrawlObjectStore store, ObjectMapper mapper,
                          VectorTriggerService vectorTrigger, CaptureManifestRepository manifestRepository) {
         this.service = service;
-        this.adapter = adapter;
+        this.registry = registry;
         this.manifestWriter = manifestWriter;
         this.store = store;
-        this.config = config;
         this.mapper = mapper;
         this.changeDetector = new ChangeDetector(mapper);
         this.vectorTrigger = vectorTrigger;
@@ -62,9 +61,7 @@ public class CrawlPipeline {
     }
 
     public CrawlResult run(CrawlRunService.StartRunRequest request) throws IOException {
-        if (request.siteCode() == null || !BeijingPolicyAdapter.SITE_CODE.equals(request.siteCode())) {
-            throw new IllegalArgumentException("当前仅支持站点：" + BeijingPolicyAdapter.SITE_CODE);
-        }
+        registry.require(request.siteCode());
         CrawlModels.Run run = service.start(request);
         log.info("【抓取开始】runId={} site={} batch={} limit={} trigger={}", run.id(), run.siteCode(), run.batchId(),
                 run.targetLimit(), run.triggerType());
@@ -92,14 +89,16 @@ public class CrawlPipeline {
     private CrawlResult execute(CrawlModels.Run initial) throws IOException {
         long startedAt = System.currentTimeMillis();
         CrawlModels.Run run = initial;
+        SiteAdapter adapter = registry.require(run.siteCode());
+        CrawlMetricsContext.start(run.id(), adapter.siteCode());
         try {
-            // ROOT：北京站点只有一个列表入口
+            // ROOT：登记站点列表入口
             service.updateStage(run.id(), "ROOT", "RUNNING", null, null);
-            log.info("【ROOT】runId={} 列表入口={}", run.id(), config.listUrl());
+            log.info("【ROOT】runId={} 站点={} 列表入口={}", run.id(), adapter.siteCode(), adapter.rootUrl());
             List<CrawlModels.Root> roots = service.listRoots(run.id());
             CrawlModels.Root root;
             if (roots.isEmpty()) {
-                root = service.addRoot(run.id(), config.listUrl(), BeijingPolicyAdapter.SITE_CODE, "北京市政策文件",
+                root = service.addRoot(run.id(), adapter.rootUrl(), adapter.siteCode(), adapter.siteName(),
                         "SUCCESS", "{}");
             } else {
                 root = roots.get(0);
@@ -111,20 +110,20 @@ public class CrawlPipeline {
             // INDEX：翻页取最新 N 条，item_md5 去重
             service.updateStage(run.id(), "INDEX", "RUNNING", null, null);
             log.info("【INDEX】runId={} 开始翻页抓取最新 {} 条", run.id(), run.targetLimit());
-            List<BeijingPolicyModels.ListItem> latest;
+            List<SiteAdapter.IndexItem> latest;
             try {
-                latest = adapter.fetchLatest(run.targetLimit());
+                latest = adapter.fetchIndex(run.targetLimit());
             } catch (Exception e) {
                 log.error("【INDEX失败】runId={} 错误={}", run.id(), message(e));
-                service.addError(run.id(), BeijingPolicyAdapter.SITE_CODE, "INDEX", null, config.listUrl(),
-                        "INDEX_FAILED", e.getClass().getSimpleName(), message(e), "{}");
+                service.addError(run.id(), adapter.siteCode(), "INDEX", null, adapter.rootUrl(),
+                        "INDEX_FAILED", SiteFetchException.errorType(e), message(e), "{}");
                 String report = buildReport(startedAt, run, null, "INDEX_FAILED");
                 service.finish(run.id(), "FAILED", report, "INDEX_FAILED", message(e));
                 return result(service.findRun(run.id()).orElseThrow(), report, message(e));
             }
             for (var item : latest) {
                 service.addIndex(run.id(), root.id(), item.externalId(), item.itemId(), item.itemMd5(),
-                        item.title(), item.url(), null, null);
+                        item.title(), item.url(), null, item.category());
             }
             service.markIgnoredDuplicates(run.id());
             List<CrawlModels.Index> indexes = service.listIndexes(run.id());
@@ -151,9 +150,11 @@ public class CrawlPipeline {
                 processed++;
                 log.info("【GUIDE】[{}/{}] item={} url={}", processed, indexes.size(), index.externalId(), index.url());
                 try {
-                    var crawled = adapter.crawlItem(toListItem(index), BeijingPolicyAdapter.SOURCE_ID, run.batchId());
-                    CrawlModels.Guide savedGuide = persistGuide(run, index, crawled);
-                    processAttachments(run, savedGuide, crawled, index);
+                    var item = new SiteAdapter.IndexItem(index.title(), index.url(), index.externalId(),
+                            index.itemId(), index.itemMd5(), index.category());
+                    SiteAdapter.CrawledGuide crawled = adapter.crawlGuide(item, run.batchId());
+                    CrawlModels.Guide savedGuide = persistGuide(run, index, crawled, adapter);
+                    processAttachments(run, savedGuide, crawled, index, adapter);
                     String changeType = classifyChange(run, savedGuide);
                     attachments += crawled.attachments().size();
                     service.markIndexStatus(index.id(), "GUIDE_DONE", null);
@@ -163,19 +164,19 @@ public class CrawlPipeline {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     service.markIndexStatus(index.id(), "FAILED", "INTERRUPTED");
-                    service.addError(run.id(), BeijingPolicyAdapter.SITE_CODE, "GUIDE", index.itemMd5(), index.url(),
+                    service.addError(run.id(), adapter.siteCode(), "GUIDE", index.itemMd5(), index.url(),
                             "INTERRUPTED", "InterruptedException", "抓取被中断", "{}");
                     failed++;
-                    updateProgress(run.id(), rootCount(indexes), success, failed, skipped, attachments);
+                    updateProgress(run.id(), adapter.siteCode(), rootCount(indexes), success, failed, skipped, attachments);
                     return result(service.findRun(run.id()).orElseThrow(), null, "抓取被中断");
                 } catch (Exception e) {
                     log.warn("【GUIDE失败】item={} url={} 错误={}", index.externalId(), index.url(), message(e));
                     service.markIndexStatus(index.id(), "FAILED", "GUIDE_FAILED");
-                    service.addError(run.id(), BeijingPolicyAdapter.SITE_CODE, "GUIDE", index.itemMd5(), index.url(),
-                            "GUIDE_FAILED", e.getClass().getSimpleName(), message(e), "{}");
+                    service.addError(run.id(), adapter.siteCode(), "GUIDE", index.itemMd5(), index.url(),
+                            "GUIDE_FAILED", SiteFetchException.errorType(e), message(e), "{}");
                     failed++;
                 }
-                updateProgress(run.id(), rootCount(indexes), success, failed, skipped, attachments);
+                updateProgress(run.id(), adapter.siteCode(), rootCount(indexes), success, failed, skipped, attachments);
                 service.updateStage(run.id(), "GUIDE", "RUNNING", null, null);
             }
             if (checkStopped(run.id(), startedAt)) {
@@ -190,9 +191,9 @@ public class CrawlPipeline {
             for (CrawlModels.Guide guide : guides) {
                 entries.add(toManifestEntry(guide, run.batchId()));
             }
-            String manifestKey = manifestWriter.manifestKey(BeijingPolicyAdapter.SOURCE_ID, run.batchId());
+            String manifestKey = manifestWriter.manifestKey(adapter.sourceId(), run.batchId());
             String status = failed > 0 ? (success > 0 ? "PARTIAL" : "FAILED") : "SUCCESS";
-            CaptureManifestV2.ChangeSummary changeSummary = buildChangeSummary(guides, run, manifestKey);
+            CaptureManifestV2.ChangeSummary changeSummary = buildChangeSummary(guides, run, manifestKey, adapter);
             // 清单与变更信息写入数据库（t_capture_manifest / t_capture_manifest_entry），不再写 MinIO 清单文件。
             List<CaptureManifestRepository.EntryRow> manifestRows = new ArrayList<>();
             for (int i = 0; i < entries.size(); i++) {
@@ -206,7 +207,7 @@ public class CrawlPipeline {
                         changeType, fields, mapper.writeValueAsString(entry)));
             }
             manifestRepository.replaceManifest(new CaptureManifestRepository.BatchRow(
-                    BeijingPolicyAdapter.SOURCE_ID, run.batchId(), BeijingPolicyAdapter.SITE_CODE, run.targetLimit(),
+                    adapter.sourceId(), run.batchId(), adapter.siteCode(), run.targetLimit(),
                     indexes.size(), success, failed, skipped, attachments,
                     changeSummary.new_count(), changeSummary.changed_count(), changeSummary.unchanged_count(),
                     status, OffsetDateTime.now().toString()), manifestRows);
@@ -227,11 +228,23 @@ public class CrawlPipeline {
             String report = buildReport(startedAt, run, null, "PIPELINE_ERROR");
             service.finish(run.id(), "FAILED", report, "PIPELINE_ERROR", message(e));
             return result(service.findRun(run.id()).orElseThrow(), report, message(e));
+        } finally {
+            flushMetrics();
+            CrawlMetricsContext.stop();
+        }
+    }
+
+    private void flushMetrics() {
+        try {
+            var metrics = CrawlMetricsContext.drain();
+            if (!metrics.isEmpty()) service.addRequestMetrics(metrics);
+        } catch (Exception e) {
+            log.warn("【请求指标落库失败】{}", message(e));
         }
     }
 
     private CaptureManifestV2.ChangeSummary buildChangeSummary(List<CrawlModels.Guide> guides, CrawlModels.Run run,
-                                                               String manifestKey) {
+                                                               String manifestKey, SiteAdapter adapter) {
         int newCount = 0, changedCount = 0, unchangedCount = 0;
         List<CaptureManifestV2.ChangedItem> items = new ArrayList<>();
         for (CrawlModels.Guide guide : guides) {
@@ -248,7 +261,7 @@ public class CrawlPipeline {
             }
         }
         return new CaptureManifestV2.ChangeSummary(CaptureManifestV2.CHANGE_SCHEMA_VERSION,
-                BeijingPolicyAdapter.SOURCE_ID, run.batchId(), BeijingPolicyAdapter.SITE_CODE, manifestKey,
+                adapter.sourceId(), run.batchId(), adapter.siteCode(), manifestKey,
                 OffsetDateTime.now().toString(), newCount, changedCount, unchangedCount, List.copyOf(items));
     }
 
@@ -266,20 +279,20 @@ public class CrawlPipeline {
     }
 
     private CrawlModels.Guide persistGuide(CrawlModels.Run run, CrawlModels.Index index,
-                                           BeijingPolicyAdapter.CrawledItem crawled) throws IOException {
+                                           SiteAdapter.CrawledGuide crawled, SiteAdapter adapter) throws IOException {
         var existing = service.findGuideByRunAndItemMd5(run.id(), index.itemMd5());
         if (existing.isPresent()) return existing.orElseThrow();
         var entry = crawled.entry();
         OffsetDateTime now = OffsetDateTime.now();
-        var guide = new CrawlModels.Guide(null, run.id(), BeijingPolicyAdapter.SITE_CODE,
-                BeijingPolicyAdapter.SOURCE_ID, index.itemId(), index.itemMd5(), index.externalId(),
+        var guide = new CrawlModels.Guide(null, run.id(), adapter.siteCode(),
+                adapter.sourceId(), index.itemId(), index.itemMd5(), index.externalId(),
                 entry.url(), entry.final_url(), entry.title(), entry.document_no(),
                 mapper.writeValueAsString(entry.issuing_organs() == null ? List.of() : entry.issuing_organs()),
                 entry.category(), parseDate(entry.written_time()), parseDate(entry.publish_time()),
                 parseDate(entry.implementation_date()), parseDate(entry.abolition_date()), entry.validity_raw(),
                 entry.validity_status() == null ? "UNKNOWN" : entry.validity_status(), entry.region(),
                 mapper.writeValueAsString(entry.category() == null ? List.of() : List.of(entry.category())),
-                entry.source(), entry.document_species(), entry.content_md5(),
+                entry.source(), entry.document_species(), parserRecipe(entry), entry.content_md5(),
                 entry.raw_page() == null ? null : entry.raw_page().raw_path(),
                 entry.raw_page() == null ? null : entry.raw_page().raw_sha256(),
                 entry.normalized_html() == null ? null : entry.normalized_html().path(),
@@ -289,6 +302,12 @@ public class CrawlPipeline {
                 mapper.writeValueAsString(entry.links() == null ? List.of() : entry.links()),
                 "CAPTURED", null, null, "{}", now, now);
         return service.addGuide(guide);
+    }
+
+    private static String parserRecipe(CaptureManifestV2.Entry entry) {
+        if (entry.extra() == null) return null;
+        Object value = entry.extra().get("parserRecipe");
+        return value == null || value.toString().isBlank() ? null : value.toString();
     }
 
     private String classifyChange(CrawlModels.Run run, CrawlModels.Guide guide) throws IOException {
@@ -307,23 +326,23 @@ public class CrawlPipeline {
     }
 
     private void processAttachments(CrawlModels.Run run, CrawlModels.Guide guide,
-                                    BeijingPolicyAdapter.CrawledItem crawled, CrawlModels.Index index) {
+                                    SiteAdapter.CrawledGuide crawled, CrawlModels.Index index, SiteAdapter adapter) {
         if (!service.listAttachments(guide.id()).isEmpty()) return;
         for (var processed : crawled.attachments()) {
-            var candidate = processed.candidate();
-            var saved = service.addAttachment(run.id(), guide.id(), BeijingPolicyAdapter.SITE_CODE,
-                    candidate.attachmentId(), processed.placeholder(), candidate.anchorText(), candidate.url(),
-                    candidate.finalUrl(), candidate.relationHint());
+            var saved = service.addAttachment(run.id(), guide.id(), adapter.siteCode(),
+                    processed.attachmentId(), processed.placeholder(), processed.anchorText(), processed.url(),
+                    processed.finalUrl(), processed.relationHint());
             if ("success".equals(processed.status())) {
                 service.markAttachmentSuccess(saved.id(), processed.rawKey(), processed.rawSha256(),
                         processed.rawBytes() == null ? 0 : processed.rawBytes(), processed.contentType(),
                         processed.downloadedAt());
             } else {
                 service.markAttachmentFailed(saved.id(), 3, processed.errorMessage());
-                service.addError(run.id(), BeijingPolicyAdapter.SITE_CODE, "ATTACHMENT", index.itemMd5(),
-                        candidate.url(), "ATTACHMENT_FAILED", "DownloadError",
+                service.addError(run.id(), adapter.siteCode(), "ATTACHMENT", index.itemMd5(),
+                        processed.url(), "ATTACHMENT_FAILED",
+                        processed.errorType() == null ? "NETWORK" : processed.errorType(),
                         processed.errorMessage() == null ? "附件下载失败" : processed.errorMessage(),
-                        "{\"attachmentId\":\"" + candidate.attachmentId() + "\"}");
+                        "{\"attachmentId\":\"" + processed.attachmentId() + "\"}");
             }
         }
     }
@@ -337,6 +356,7 @@ public class CrawlPipeline {
         }
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("guideId", g.id().toString());
+        if (g.parserRecipe() != null && !g.parserRecipe().isBlank()) extra.put("parserRecipe", g.parserRecipe());
         return new CaptureManifestV2.Entry(CaptureManifestV2.SCHEMA_VERSION, g.sourceId(), batchId, g.externalId(),
                 g.url(), g.finalUrl(), g.createdAt() == null ? null : g.createdAt().toString(), 200,
                 "text/html; charset=utf-8", g.title(), g.documentNo(), organs, g.subject(), g.source(),
@@ -357,10 +377,6 @@ public class CrawlPipeline {
         return mapper.readValue(json, new TypeReference<List<CaptureManifestV2.Link>>() { });
     }
 
-    private static BeijingPolicyModels.ListItem toListItem(CrawlModels.Index index) {
-        return new BeijingPolicyModels.ListItem(index.title(), index.url(), index.externalId(), index.itemId(),
-                index.itemMd5(), List.of());
-    }
 
     private boolean checkStopped(Long runId, long startedAt) throws IOException {
         var run = service.findRun(runId).orElseThrow();
@@ -371,9 +387,10 @@ public class CrawlPipeline {
         return true;
     }
 
-    private void updateProgress(Long runId, int rootCount, int success, int failed, int skipped, int attachments) {
+    private void updateProgress(Long runId, String siteCode, int rootCount, int success, int failed, int skipped,
+                                int attachments) {
         var run = service.findRun(runId).orElseThrow();
-        int guides = service.countGuides(BeijingPolicyAdapter.SITE_CODE, runId, null, null);
+        int guides = service.countGuides(siteCode, runId, null, null);
         service.updateCounts(runId, rootCount, run.indexCount(), guides, success, failed, skipped, attachments);
     }
 
@@ -435,6 +452,9 @@ public class CrawlPipeline {
         report.put("uniqueAttachments", attStats.distinctCount());
         report.put("attachmentSuccess", attStats.success());
         report.put("attachmentFailed", attStats.failed());
+        report.put("requestMetrics", CrawlMetricsContext.summary());
+        Map<String, Object> reconcile = CrawlMetricsContext.reconciliation();
+        if (!reconcile.isEmpty()) report.put("reconciliation", reconcile);
         service.findPreviousValidRun(run.siteCode(), run.id())
                 .ifPresent(prev -> report.put("compareRunId", prev.id()));
         if (manifestKey != null) report.put("manifestKey", manifestKey);

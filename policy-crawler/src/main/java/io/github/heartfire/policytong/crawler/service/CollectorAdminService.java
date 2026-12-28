@@ -3,7 +3,8 @@ package io.github.heartfire.policytong.crawler.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.heartfire.policytong.crawler.domain.CrawlModels;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.BeijingPolicyAdapter;
+import io.github.heartfire.policytong.crawler.site.SiteAdapter;
+import io.github.heartfire.policytong.crawler.site.SiteAdapterRegistry;
 import io.github.heartfire.policytong.crawler.manifest.CaptureManifestRepository;
 import io.github.heartfire.policytong.crawler.storage.CrawlObjectStore;
 import org.slf4j.Logger;
@@ -44,12 +45,14 @@ public class CollectorAdminService {
     private final ScheduleConfigService schedule;
     private final VectorTriggerService vectorTrigger;
     private final CaptureManifestRepository manifests;
+    private final SiteAdapterRegistry adapters;
     private final JdbcTemplate jdbc;
 
     public CollectorAdminService(CrawlRunService runs, CrawlPipeline pipeline, CrawlObjectStore store,
                                  ExecutorService executor, ObjectMapper mapper,
                                  ScheduleConfigService schedule, VectorTriggerService vectorTrigger,
-                                 CaptureManifestRepository manifests, JdbcTemplate jdbc) {
+                                 CaptureManifestRepository manifests, SiteAdapterRegistry adapters,
+                                 JdbcTemplate jdbc) {
         this.runs = runs;
         this.pipeline = pipeline;
         this.store = store;
@@ -58,6 +61,7 @@ public class CollectorAdminService {
         this.schedule = schedule;
         this.vectorTrigger = vectorTrigger;
         this.manifests = manifests;
+        this.adapters = adapters;
         this.jdbc = jdbc;
     }
 
@@ -93,7 +97,7 @@ public class CollectorAdminService {
                     FROM policy_crawl.crawl_site ORDER BY created_at, site_code
                     """, (rs, n) -> new SiteInfo(rs.getString("site_code"), rs.getString("source_id"),
                     rs.getString("site_type"), rs.getString("name"), rs.getString("home_url"),
-                    rs.getString("list_url"), BeijingPolicyAdapter.SITE_CODE.equals(rs.getString("site_code"))));
+                    rs.getString("list_url"), adapters.supports(rs.getString("site_code"))));
         } catch (RuntimeException e) {
             return List.of();
         }
@@ -109,8 +113,7 @@ public class CollectorAdminService {
         if (name.isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "站点名称不能为空");
         if (name.length() > 100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "站点名称不能超过 100 字符");
         String sourceId = str(body.get("sourceId"));
-        if (sourceId.isBlank()) sourceId = BeijingPolicyAdapter.SITE_CODE.equals(siteCode)
-                ? BeijingPolicyAdapter.SOURCE_ID : siteCode;
+        if (sourceId.isBlank()) sourceId = adapters.find(siteCode).map(SiteAdapter::sourceId).orElse(siteCode);
         if (!sourceId.matches("[A-Za-z0-9_-]{1,100}"))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "数据源标识格式无效");
         String siteType = str(body.get("siteType"));
@@ -297,10 +300,13 @@ public class CollectorAdminService {
     }
 
     public Map<String, Object> start(StartRequest request) {
+        String defaultSite = adapters.supports("bjpolicy") ? "bjpolicy"
+                : adapters.all().stream().findFirst().map(SiteAdapter::siteCode).orElse("bjpolicy");
         String site = request.siteCode() == null || request.siteCode().isBlank()
-                ? BeijingPolicyAdapter.SITE_CODE : request.siteCode().strip();
-        if (!BeijingPolicyAdapter.SITE_CODE.equals(site)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前仅支持站点：" + BeijingPolicyAdapter.SITE_CODE);
+                ? defaultSite : request.siteCode().strip();
+        if (!adapters.supports(site)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前仅支持站点：" + adapters.all().stream()
+                    .map(SiteAdapter::siteCode).toList());
         }
         int limit = request.limit() == null ? 100 : request.limit();
         if (limit < 1 || limit > 10_000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "limit 需为 1 至 10000");
@@ -593,6 +599,7 @@ public class CollectorAdminService {
         view.put("categories", parseJson(g.categoriesJson()));
         view.put("source", g.source());
         view.put("documentSpecies", g.documentSpecies());
+        view.put("parserRecipe", g.parserRecipe());
         view.put("contentMd5", g.contentMd5());
         view.put("rawPageKey", g.rawPageKey());
         view.put("rawPageSha256", g.rawPageSha256());
