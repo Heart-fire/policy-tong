@@ -5,7 +5,7 @@
         id, run_id, site_code, source_id, item_id, item_md5, external_id, url, final_url, title, document_no,
         issuing_organs::text AS issuing_organs_json, subject, written_time, publish_time, implementation_date,
         abolition_date, validity_raw, validity_status, region, categories::text AS categories_json, source,
-        document_species, content_md5, raw_page_key, raw_page_sha256, normalized_html_key, normalized_html_sha256,
+        document_species, parser_recipe, content_md5, raw_page_key, raw_page_sha256, normalized_html_key, normalized_html_sha256,
         markdown_key, markdown_sha256, attachment_info::text AS attachment_info_json, status, error_message,
         change_type, change_detail::text AS change_detail_json, created_at, updated_at
     </sql>
@@ -15,13 +15,13 @@
           (run_id, site_code, source_id, item_id, item_md5, external_id, url, final_url, title,
            document_no, issuing_organs, subject, written_time, publish_time, implementation_date,
            abolition_date, validity_raw, validity_status, region, categories, source, document_species,
-           content_md5, raw_page_key, raw_page_sha256, normalized_html_key, normalized_html_sha256,
+           parser_recipe, content_md5, raw_page_key, raw_page_sha256, normalized_html_key, normalized_html_sha256,
            markdown_key, markdown_sha256, attachment_info, status, error_message)
         VALUES (#{runId}, #{siteCode}, #{sourceId}, #{itemId}, #{itemMd5}, #{externalId}, #{url},
                 #{finalUrl}, #{title}, #{documentNo}, CAST(#{issuingOrgansJson} AS jsonb), #{subject},
                 #{writtenTime}, #{publishTime}, #{implementationDate}, #{abolitionDate}, #{validityRaw},
                 #{validityStatus}, #{region}, CAST(#{categoriesJson} AS jsonb), #{source}, #{documentSpecies},
-                #{contentMd5}, #{rawPageKey}, #{rawPageSha256}, #{normalizedHtmlKey}, #{normalizedHtmlSha256},
+                #{parserRecipe}, #{contentMd5}, #{rawPageKey}, #{rawPageSha256}, #{normalizedHtmlKey}, #{normalizedHtmlSha256},
                 #{markdownKey}, #{markdownSha256}, CAST(#{attachmentInfoJson} AS jsonb), #{status}, #{errorMessage})
         ON CONFLICT (run_id, item_md5) DO NOTHING
         RETURNING id

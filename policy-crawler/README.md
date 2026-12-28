@@ -127,3 +127,19 @@ API（无登录鉴权，本地管理用，默认仅内网使用）：
   - `POLICY_INTERNAL_TOKEN`：主应用与抓取服务共享的内部调用 Token，两边必须一致；未配置时手动触发会记录失败状态。
   - `POLICY_AGENT_BASE_URL`：抓取服务调用主应用的地址，默认 `http://127.0.0.1:8123/api`。
 - 向量状态存于 `crawl_run.vector_status`：`NONE/TRIGGERING/SUCCESS/FAILED`，失败原因记录在 `vector_error`。
+
+## 站点适配与北京个人服务（bjpersonal）
+
+抓取编排 `ROOT → INDEX → GUIDE → FINALIZE` 由 `CrawlPipeline` 统一实现，站点差异通过 `site/SiteAdapter` 注册到 `SiteAdapterRegistry`；当前已注册：
+
+- `bjpolicy`：北京市政策文件（保留原行为）。
+- `bjpersonal`：北京个人服务（`banshi.beijing.gov.cn/subject/minshengfuwu/minshengfuwu.html`），默认只抓 `就业` 栏目。栏目页 73 条中筛出 12 条（9 个弹框项 + 3 个「一件事」直达项，直达项跳过）；弹框项通过 `POST https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/banshi`（`siteCode/appCode=bjzwfw_window&tabCode=yjs&locationCode=..&md5Title=MD5(taskName)&page=..&pageSize=20`）按区展开实施指南 URL；详情页为静态 HTML，解析内嵌 JS 数据生成 Markdown 与规范化 HTML，写入 `normalized/beijing-personal-service/<batch>/<uuid>.md|.html`，并填入 Manifest v2 的 `markdown`/`normalized_html`。附件仅登记 pending 链接。
+
+运行示例：
+
+```bash
+java -cp "target/classes;$(cat target/cp.txt)" io.github.heartfire.policytong.crawler.cli.PolicyCrawlerCli \
+  run --site bjpersonal --limit 50 --batch-id bjpersonal-20261221-001
+```
+
+`--limit` 是最终指南 URL 数量；站点配置见 `application.yml` 的 `crawler.bjpersonal.*`（`categories` 控制栏目）。

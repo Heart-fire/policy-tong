@@ -34,7 +34,7 @@ public final class CrawlModels {
                         String issuingOrgansJson, String subject, LocalDate writtenTime, LocalDate publishTime,
                         LocalDate implementationDate, LocalDate abolitionDate, String validityRaw,
                         String validityStatus, String region, String categoriesJson, String source,
-                        String documentSpecies, String contentMd5, String rawPageKey, String rawPageSha256,
+                        String documentSpecies, String parserRecipe, String contentMd5, String rawPageKey, String rawPageSha256,
                         String normalizedHtmlKey, String normalizedHtmlSha256, String markdownKey,
                         String markdownSha256, String attachmentInfoJson, String status, String errorMessage,
                         String changeType, String changeDetailJson,
@@ -55,6 +55,10 @@ public final class CrawlModels {
                          String snapshotJson, String latestChangeType, Long latestRunId, Long latestGuideId,
                          OffsetDateTime firstSeenAt, OffsetDateTime lastSeenAt, OffsetDateTime lastChangedAt,
                          OffsetDateTime createdAt, OffsetDateTime updatedAt) { }
+
+    public record RequestMetric(Long id, Long runId, String siteCode, String stage, String host, String urlHash,
+                                 String strategy, Integer httpStatus, long latencyMs, int retryIndex, String errorType,
+                                 long bytes, OffsetDateTime createdAt) { }
 
     public record StatusCount(String status, long count) { }
 

@@ -7,6 +7,7 @@ import io.github.heartfire.policytong.crawler.dao.mapper.CrawlErrorMapper;
 import io.github.heartfire.policytong.crawler.dao.mapper.CrawlGuideMapper;
 import io.github.heartfire.policytong.crawler.dao.mapper.CrawlIndexMapper;
 import io.github.heartfire.policytong.crawler.dao.mapper.CrawlPolicyMapper;
+import io.github.heartfire.policytong.crawler.dao.mapper.CrawlRequestMetricMapper;
 import io.github.heartfire.policytong.crawler.dao.mapper.CrawlRootMapper;
 import io.github.heartfire.policytong.crawler.dao.mapper.CrawlRunMapper;
 import io.github.heartfire.policytong.crawler.domain.CrawlModels;
@@ -35,12 +36,13 @@ public class CrawlRunService {
     private final CrawlErrorMapper errors;
     private final CrawlAttachmentMapper attachments;
     private final CrawlPolicyMapper policies;
+    private final CrawlRequestMetricMapper metrics;
     private final ObjectMapper mapper;
     private final ChangeDetector changeDetector;
 
     public CrawlRunService(CrawlRunMapper runs, CrawlRootMapper roots, CrawlIndexMapper indexes,
                            CrawlGuideMapper guides, CrawlErrorMapper errors, CrawlAttachmentMapper attachments,
-                           CrawlPolicyMapper policies, ObjectMapper mapper) {
+                           CrawlPolicyMapper policies, ObjectMapper mapper, CrawlRequestMetricMapper metrics) {
         this.runs = runs;
         this.roots = roots;
         this.indexes = indexes;
@@ -48,6 +50,7 @@ public class CrawlRunService {
         this.errors = errors;
         this.attachments = attachments;
         this.policies = policies;
+        this.metrics = metrics;
         this.mapper = mapper;
         this.changeDetector = new ChangeDetector(mapper);
     }
@@ -346,11 +349,21 @@ public class CrawlRunService {
         return stats == null ? new CrawlModels.AttachmentStats(0, 0, 0, 0) : stats;
     }
 
+    @Transactional
+    public void addRequestMetrics(List<CrawlModels.RequestMetric> list) {
+        if (list == null || list.isEmpty()) return;
+        final int batch = 200;
+        for (int i = 0; i < list.size(); i += batch) {
+            metrics.insertBatch(list.subList(i, Math.min(i + batch, list.size())));
+        }
+    }
+
     private static CrawlModels.Guide withId(CrawlModels.Guide g, Long id) {
         return new CrawlModels.Guide(id, g.runId(), g.siteCode(), g.sourceId(), g.itemId(), g.itemMd5(),
                 g.externalId(), g.url(), g.finalUrl(), g.title(), g.documentNo(), g.issuingOrgansJson(), g.subject(),
                 g.writtenTime(), g.publishTime(), g.implementationDate(), g.abolitionDate(), g.validityRaw(),
-                g.validityStatus(), g.region(), g.categoriesJson(), g.source(), g.documentSpecies(), g.contentMd5(),
+                g.validityStatus(), g.region(), g.categoriesJson(), g.source(), g.documentSpecies(), g.parserRecipe(),
+                g.contentMd5(),
                 g.rawPageKey(), g.rawPageSha256(), g.normalizedHtmlKey(), g.normalizedHtmlSha256(), g.markdownKey(),
                 g.markdownSha256(), g.attachmentInfoJson(), g.status(), g.errorMessage(), g.changeType(),
                 g.changeDetailJson(), g.createdAt(), g.updatedAt());

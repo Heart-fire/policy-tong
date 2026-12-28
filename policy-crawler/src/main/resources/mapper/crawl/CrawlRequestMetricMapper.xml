@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.heartfire.policytong.crawler.dao.mapper.CrawlRequestMetricMapper">
+    <insert id="insertBatch">
+        INSERT INTO policy_crawl.crawl_request_metric
+          (run_id, site_code, stage, host, url_hash, strategy, http_status, latency_ms, retry_index, error_type,
+           bytes, created_at)
+        VALUES
+        <foreach collection="list" item="m" separator=",">
+            (#{m.runId}, #{m.siteCode}, #{m.stage}, #{m.host}, #{m.urlHash}, #{m.strategy}, #{m.httpStatus},
+             #{m.latencyMs}, #{m.retryIndex}, #{m.errorType}, #{m.bytes}, #{m.createdAt})
+        </foreach>
+    </insert>
+</mapper>

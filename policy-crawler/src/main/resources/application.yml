@@ -40,6 +40,14 @@ crawler:
     timeout-ms: ${BJ_POLICY_TIMEOUT_MS:60000}
     max-attachments-per-page: ${BJ_POLICY_MAX_ATTACHMENTS:20}
     max-attachment-bytes: ${BJ_POLICY_MAX_ATTACHMENT_BYTES:20000000}
+  bjpersonal:
+    list-url: ${BJ_PERSONAL_LIST_URL:https://banshi.beijing.gov.cn/subject/minshengfuwu/minshengfuwu.html}
+    api-base-url: ${BJ_PERSONAL_API_BASE_URL:https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/}
+    allowed-hosts: ${BJ_PERSONAL_ALLOWED_HOSTS:banshi.beijing.gov.cn,www.beijing.gov.cn}
+    categories: ${BJ_PERSONAL_CATEGORIES:就业}
+    interval-min-ms: ${BJ_PERSONAL_INTERVAL_MIN_MS:200}
+    interval-max-ms: ${BJ_PERSONAL_INTERVAL_MAX_MS:500}
+    timeout-ms: ${BJ_PERSONAL_TIMEOUT_MS:60000}
 logging:
   level:
     root: INFO

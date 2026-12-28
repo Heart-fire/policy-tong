@@ -22,7 +22,7 @@ class ChangeDetectorTest {
                 "4400940", "https://www.beijing.gov.cn/zhengce/zhengcefagui/202601/t20260105_4400940.html",
                 null, "北京市测试政策", "京政发〔2026〕1号", "[\"北京市人民政府\"]", "综合政务",
                 LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 5), LocalDate.of(2026, 1, 10), abolitionDate,
-                "是", validityStatus, "北京市", "[\"综合政务\"]", "政府文件", "通知公告", contentMd5,
+                "是", validityStatus, "北京市", "[\"综合政务\"]", "政府文件", "通知公告", "bjpolicy-detail-v1", contentMd5,
                 null, null, null, null, null, null, "[]", "CAPTURED", null, null, "{}", null, null);
     }
 

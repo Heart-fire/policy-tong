@@ -82,7 +82,7 @@ class CrawlDatabaseIntegrationTest {
                 "https://www.beijing.gov.cn/zhengce/zhengcefagui/202601/t20260105_4400940.html", "北京市测试政策",
                 "京政发〔2026〕1号", "[\"北京市人民政府\"]", "综合政务", LocalDate.of(2026, 1, 1),
                 LocalDate.of(2026, 1, 5), LocalDate.of(2026, 2, 1), null, "现行有效", "VALID", "北京市",
-                "[\"综合政务\"]", "北京市人民政府", "通知", CrawlKeys.sha256("body".getBytes()),
+                "[\"综合政务\"]", "北京市人民政府", "通知", "bjpolicy-detail-v1", CrawlKeys.sha256("body".getBytes()),
                 "raw/pages/a.html", CrawlKeys.sha256("page".getBytes()),
                 "normalized/beijing-gov-policy/bj-test-001/4400940.html", CrawlKeys.sha256("html".getBytes()),
                 "normalized/beijing-gov-policy/bj-test-001/4400940.md", CrawlKeys.sha256("md".getBytes()),
