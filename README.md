@@ -181,4 +181,4 @@ assets/              README 截图与 logo
 
 ## 🙏 致谢 & License
 
-管理后台基于 [Art Design Pro](https://github.com/Daymychen/art-design-pro)（MIT）改造；分块策略参考 [WeKnora](https://github.com/Tencent/WeKnora)。本项目基于 [MIT License](LICENSE) 开源。
+项目起步参考了鱼皮的 [yu-ai-agent](https://github.com/liyupi/yu-ai-agent)；管理后台基于 [Art Design Pro](https://github.com/Daymychen/art-design-pro)（MIT）改造；分块策略参考 [WeKnora](https://github.com/Tencent/WeKnora)。本项目基于 [MIT License](LICENSE) 开源。
