@@ -48,11 +48,12 @@ public class PolicyResearchService {
                                  @org.springframework.beans.factory.annotation.Value("${policy.research.max-iterations:6}") int maxIterations,
                                  @org.springframework.beans.factory.annotation.Value("${policy.research.max-tool-calls:8}") int maxToolCalls,
                                  @org.springframework.beans.factory.annotation.Value("${policy.research.time-budget-ms:60000}") long timeBudgetMs,
-                                 SkillRegistry skillRegistry) {
+                                 SkillRegistry skillRegistry,
+                                 @org.springframework.beans.factory.annotation.Value("${policy.mcp.max-tools-per-run:12}") int maxMcpToolsPerRun) {
         this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
                 120_000L, 60_000L, 8_000, 4, 2,
                 maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2),
-                skillRegistry == null ? SkillRegistry.local(3) : skillRegistry);
+                skillRegistry == null ? SkillRegistry.local(3) : skillRegistry, maxMcpToolsPerRun);
     }
 
     public PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools,
@@ -60,21 +61,30 @@ public class PolicyResearchService {
         this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
                 120_000L, 60_000L, 8_000, 4, 2,
                 maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2),
-                SkillRegistry.local(3));
+                SkillRegistry.local(3), 12);
     }
 
     private PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools, AgentConfig config,
-                                  SkillRegistry skillRegistry) {
+                                  SkillRegistry skillRegistry, int maxMcpToolsPerRun) {
         this.evidenceService = evidenceService;
         this.registry = new ToolRegistry(tools);
-        this.engine = new PolicyAgentEngine(config);
+        this.engine = new PolicyAgentEngine(config, maxMcpToolsPerRun);
         this.skillRegistry = skillRegistry;
+    }
+
+    /** 工具网关（alwaysAvailable）不受 Skill 白名单裁剪；其余工具仍按 Skill 收紧。 */
+    private static ToolRegistry withAlwaysAvailable(ToolRegistry narrowed, ToolRegistry base) {
+        var merged = new java.util.ArrayList<>(narrowed.all());
+        for (AgentTool tool : base.all()) {
+            if (tool.alwaysAvailable() && narrowed.get(tool.name()) == null) merged.add(tool);
+        }
+        return merged.size() == narrowed.all().size() ? narrowed : new ToolRegistry(merged);
     }
 
     /** 本地测试/无 Spring 场景：仅注册知识库检索工具。 */
     public static PolicyResearchService local(PolicyEvidenceService evidenceService) {
         return new PolicyResearchService(evidenceService, List.of(new SearchKnowledgeTool(evidenceService)),
-                AgentConfig.defaults(), SkillRegistry.local(3));
+                AgentConfig.defaults(), SkillRegistry.local(3), 12);
     }
 
     public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
@@ -113,7 +123,7 @@ public class PolicyResearchService {
                 || evidenceService.canSearch(scope, policyScope, currentQuestion, SkillMode.RESEARCH, skillRegistry);
         var availableTools = localAllowed ? registry : new ToolRegistry(registry.all().stream()
                 .filter(tool -> !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
-        availableTools = skillRegistry.narrow(availableTools, matchedSkills);
+        availableTools = withAlwaysAvailable(skillRegistry.narrow(availableTools, matchedSkills), availableTools);
         var sourcePlan = policyScope == null || availableTools.get("web_search") == null ? null
                 : new PolicyAgentEngine.SourcePlan(localAllowed && availableTools.get("search_knowledge") != null
                         ? "search_knowledge" : "web_search",

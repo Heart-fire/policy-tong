@@ -33,6 +33,10 @@ export const qaRoutes: AppRouteRecord = {
     {
       path: 'runs', name: 'PolicyRuns', component: '/policy/runs',
       meta: { title: '运行与模型', icon: 'ri:cpu-line', keepAlive: false, roles: ROLES }
+    },
+    {
+      path: 'mcp', name: 'PolicyMcp', component: '/policy/mcp',
+      meta: { title: 'MCP 工具', icon: 'ri:plug-line', keepAlive: false, roles: ROLES }
     }
   ]
 }

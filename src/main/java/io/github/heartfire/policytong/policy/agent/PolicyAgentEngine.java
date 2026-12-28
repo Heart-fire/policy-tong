@@ -53,10 +53,19 @@ public final class PolicyAgentEngine {
 
     private record Outcome(Invocation invocation, ToolResult result, long durationMs) { }
 
+    private record Expansion(ToolRegistry registry, int addedCount, java.util.Map<String, List<String>> skippedByCall) { }
+
     private final AgentConfig config;
+    private final int maxDynamicTools;
 
     public PolicyAgentEngine(AgentConfig config) {
+        this(config, 12);
+    }
+
+    /** maxDynamicTools：单次运行允许通过 DynamicToolProvider 累计加载的工具总数，防止多轮加载撑爆上下文。 */
+    public PolicyAgentEngine(AgentConfig config, int maxDynamicTools) {
         this.config = config == null ? AgentConfig.defaults() : config;
+        this.maxDynamicTools = maxDynamicTools <= 0 ? 12 : maxDynamicTools;
     }
 
     public AgentConfig config() {
@@ -89,6 +98,7 @@ public final class PolicyAgentEngine {
             int failedToolCalls = 0;
             int duplicateCalls = 0;
             int emptyRetries = 0;
+            int dynamicToolsLoaded = 0;
             int repeatedRounds = 0;
             int noProgressRounds = 0;
             String lastFingerprint = null;
@@ -137,9 +147,10 @@ public final class PolicyAgentEngine {
                     messages.set(messages.size() - 1, new UserMessage(userQuestion
                             + "\n\n服务端首轮查证结果（仅供核对）：\n" + CorpusFiles.JSON.valueToTree(observations)));
                 }
-                var toolOptions = toolOptions(baseOptions, activeRegistry);
                 while (rounds < config.maxIterations()) {
                     checkActive(sink);
+                    // 每轮按当前注册表生成工具定义：MCP 网关工具可在上一轮按需加载新工具。
+                    var toolOptions = toolOptions(baseOptions, activeRegistry);
                     if (sourcePlan != null && gapPolicy != null && gapPolicy.complete(List.copyOf(documents.values()))) {
                         stopReason = "evidence_complete";
                         break;
@@ -231,6 +242,13 @@ public final class PolicyAgentEngine {
                         sink.next(new ToolStart(invocation.callId(), invocation.call().name(), inputSummary(invocation), running));
                     }
                     var outcomes = execute(invocations, context, attempted, deadlineNanos);
+                    Expansion expansion = expandTools(activeRegistry, outcomes, context,
+                            Math.max(0, maxDynamicTools - dynamicToolsLoaded));
+                    boolean toolsExpanded = expansion.addedCount() > 0;
+                    if (toolsExpanded) {
+                        activeRegistry = expansion.registry();
+                        dynamicToolsLoaded += expansion.addedCount();
+                    }
                     var responses = new ArrayList<ToolResponseMessage.ToolResponse>();
                     for (int index = 0; index < outcomes.size(); index++) {
                         Outcome outcome = outcomes.get(index);
@@ -249,13 +267,22 @@ public final class PolicyAgentEngine {
                         sink.next(new ToolEnd(invocation.callId(), invocation.call().name(), done,
                                 result.success(), result.documents().size()));
                         String data = result.success() ? result.output() : "工具执行失败：" + result.error();
+                        List<String> skipped = expansion.skippedByCall().getOrDefault(invocation.callId(), List.of());
+                        if (!skipped.isEmpty()) {
+                            data += "\n（已达到本轮运行动态工具加载上限 " + maxDynamicTools + "，未加载："
+                                    + String.join("、", skipped) + "；请直接使用已加载工具或联网搜索完成当前任务）";
+                        }
                         responses.add(new ToolResponseMessage.ToolResponse(invocation.callId(), invocation.call().name(),
                                 truncate(data, config.maxToolCallOutputChars())));
                     }
                     messages.add(ToolResponseMessage.builder().responses(responses).build());
                     rounds++;
                     int addedThisRound = documents.size() - beforeSize;
-                    if (gapPolicy != null && gapPolicy.gapCount() > 0) {
+                    if (toolsExpanded) {
+                        // 网关按需加载了新工具定义（如 mcp_load_tools）：属于有效进展，清零停滞计数，
+                        // 保证模型下一轮能调用刚加载的外部工具，而不是被 no_new_evidence 提前截断。
+                        noProgressRounds = 0;
+                    } else if (gapPolicy != null && gapPolicy.gapCount() > 0) {
                         int coverageAfter = gapPolicy.coveredGaps(List.copyOf(documents.values()));
                         if (coverageAfter > coverageBefore) {
                             noProgressRounds = 0;
@@ -356,6 +383,40 @@ public final class PolicyAgentEngine {
             if (text.contains(marker)) return true;
         }
         return false;
+    }
+
+    /** 收集本轮 DynamicToolProvider 成功执行后要加载的工具，合并进当前运行的注册表（同名 first-wins）。 */
+    private Expansion expandTools(ToolRegistry current, List<Outcome> outcomes, ToolContext context, int remainingSlots) {
+        List<AgentTool> additions = new ArrayList<>();
+        java.util.Set<String> addedNames = new java.util.HashSet<>();
+        java.util.Map<String, List<String>> skippedByCall = new LinkedHashMap<>();
+        for (Outcome outcome : outcomes) {
+            Invocation invocation = outcome.invocation();
+            if (!(invocation.tool() instanceof DynamicToolProvider provider)) continue;
+            if (!outcome.result().success() || invocation.arguments() == null) continue;
+            List<AgentTool> loaded;
+            try {
+                loaded = provider.toolsLoaded(context, invocation.arguments(), outcome.result());
+            } catch (RuntimeException ignored) {
+                // 懒加载失败的细节已体现在工具结果中，不影响主循环继续
+                continue;
+            }
+            if (loaded == null) continue;
+            for (AgentTool tool : loaded) {
+                if (tool == null || tool.name() == null || tool.name().isBlank()) continue;
+                if (current.get(tool.name()) != null || addedNames.contains(tool.name())) continue;
+                if (additions.size() >= remainingSlots) {
+                    skippedByCall.computeIfAbsent(invocation.callId(), key -> new ArrayList<>()).add(tool.name());
+                    continue;
+                }
+                additions.add(tool);
+                addedNames.add(tool.name());
+            }
+        }
+        if (additions.isEmpty()) return new Expansion(current, 0, skippedByCall);
+        var merged = new ArrayList<>(current.all());
+        merged.addAll(additions);
+        return new Expansion(new ToolRegistry(merged), additions.size(), skippedByCall);
     }
 
     private List<Invocation> prepare(List<AssistantMessage.ToolCall> calls, ToolRegistry registry) {

@@ -45,6 +45,7 @@
 - **采集 / 解析 / 向量三阶段解耦**：`policy-crawler` 抓取 → `attachment-parser` 解析 → 主应用分块向量化并发布；后台可手动启停、可续跑。
 - **可追溯的版本化入库**：原件按内容寻址存 MinIO；HTML 与附件解析（含 MinerU OCR 回落）；版本、片段、向量短事务切换，重复导入幂等。
 - **混合检索与时效**：pgvector 余弦 + 关键词 + 三路 RRF；支持基准日标注、废止关联与条款扩展。
+- **外部 MCP 工具接入与按需懒加载**：管理后台接入 Streamable HTTP / SSE 外部 MCP 服务（目录同步、工具启停/审批门禁、调用记录）；深度思考默认只暴露 `mcp_load_tools` 网关，按需加载工具定义，外部工具结果与政策引用 `[E#]` 隔离。
 - **管理后台与评测**：站点/批次/附件/快照/存储/用户管理；固定评测集 + 引用支持度评审，CI 运行确定性检查。
 
 ## 🏗 系统架构
@@ -84,7 +85,7 @@ flowchart LR
 
 ## 🛠 技术栈
 
-Java 21 · Spring Boot 3.4 · Spring AI 1.1 · PostgreSQL 16 + pgvector · Redis 7 · MinIO · Vue 3 + Vite + Element Plus · Art Design Pro
+Java 21 · Spring Boot 3.4 · Spring AI 1.1 · MCP Java SDK 0.17.1 · PostgreSQL 16 + pgvector · Redis 7 · MinIO · Vue 3 + Vite + Element Plus · Art Design Pro
 
 ## 🚀 快速开始
 
@@ -166,6 +167,7 @@ policy-crawler/      抓取服务（站点抓取、调度、Capture Manifest）
 attachment-parser/   附件解析 worker（仅解析入库）
 frontend/user/       用户端（Vue 3 + Vite）
 frontend/admin/      管理后台（Art Design Pro）
+holiday-mcp/         本地自建节假日 MCP 服务（Streamable HTTP，供管理后台 MCP 工具接入）
 evaluation/          评测题集与脚本
 deploy/              Dockerfile、nginx、docker-compose
 assets/              README 截图与 logo
