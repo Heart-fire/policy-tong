@@ -570,13 +570,14 @@ class PolicyMainFlowTest {
         var model = new RecordingModel("尚未施行 [E1]");
         var memory = MessageWindowChatMemory.builder().build();
         var app = policyApp(model, memory, new PolicyEvidenceService(store, rewriter, 5, 0.6));
-        var events = app.streamAnswer("北京市烟草制品零售点规定生效了吗？", "effect-chat", model).collectList().block();
+        var events = app.streamAnswer("北京市烟草制品零售点规定生效了吗？", "effect-chat", model, memory, null,
+                java.time.LocalDate.of(2026, 12, 16)).collectList().block();
         assertNotNull(events);
         var sources = (List<?>) events.getFirst().data();
         var first = (Map<?, ?>) sources.getFirst();
         assertEquals("NOT_YET_EFFECTIVE", first.get("effectiveStatus"));
         assertTrue(String.valueOf(first.get("effectiveBasis")).contains("2026-12-28"));
-        assertEquals(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString(), first.get("effectiveAsOf"));
+        assertEquals("2026-12-16", first.get("effectiveAsOf"));
         var system = model.prompt.get().getInstructions().stream().map(m -> m.getText()).reduce("", String::concat);
         assertTrue(system.contains("时效判断规则"));
         assertTrue(system.contains("时效标注（截至 " + first.get("effectiveAsOf") + "） 尚未施行"));
