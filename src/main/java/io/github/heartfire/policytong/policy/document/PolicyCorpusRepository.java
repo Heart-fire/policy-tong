@@ -62,7 +62,8 @@ public final class PolicyCorpusRepository {
             "/db/policy-corpus/V009__observability_and_evaluation.sql",
             "/db/policy-corpus/V010__keyword_trigram_index.sql",
             "/db/policy-corpus/V011__qa_run_steps.sql",
-            "/db/policy-corpus/V012__qa_run_step_details.sql"
+            "/db/policy-corpus/V012__qa_run_step_details.sql",
+            "/db/policy-corpus/V013__embedding_hnsw_index.sql"
     };
 
     /** 版本级元数据，来源于采集清单（v2）或附件继承；缺失字段为空的默认值，效力类别默认 UNKNOWN。 */
@@ -808,6 +809,14 @@ public final class PolicyCorpusRepository {
     public List<Document> search(Profile profile, float[] query, int topK, double threshold, KbScope scope) throws SQLException {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         String vector = vectorLiteral(query, profile.dimensions());
+        // 1024 维资料命中 V013 的 HNSW 表达式部分索引；其他维度保持原 SQL 回退精确扫描。
+        boolean indexed1024 = profile.dimensions() == 1024;
+        String embeddingExpr = indexed1024 ? "(e.embedding::vector(1024))" : "e.embedding";
+        String vectorCast = indexed1024 ? "::vector(1024)" : "::vector";
+        String dimensionFilter = indexed1024 ? " AND e.dimensions = 1024" : "";
+        String orderBy = indexed1024
+                ? "ORDER BY " + embeddingExpr + " <=> ?" + vectorCast + " LIMIT ?"
+                : "ORDER BY " + embeddingExpr + " <=> ?" + vectorCast + ",c.id LIMIT ?";
         try (var connection = connections.open()) {
             verifyProfile(connection, profile);
             try (var statement = prepare(connection, """
@@ -831,7 +840,7 @@ public final class PolicyCorpusRepository {
                            m.abolition_date::text AS abolition_date,
                            m.validity_status,
                            m.validity_raw,
-                           1-(e.embedding <=> ?::vector) AS score
+                           1-(%s <=> ?%s) AS score
                     FROM policy_corpus.t_document_index i
                     JOIN policy_corpus.t_policy_document doc ON doc.id=i.document_id AND doc.kb_id = ANY(?::uuid[])
                     JOIN policy_corpus.t_policy_version v ON v.id=i.version_id
@@ -850,11 +859,11 @@ public final class PolicyCorpusRepository {
                     ) att ON TRUE
                     LEFT JOIN policy_corpus.t_policy_metadata_snapshot pm ON pm.id=att.parent_metadata_id
                     JOIN policy_corpus.t_policy_metadata_snapshot m ON m.id=COALESCE(pm.id,i.metadata_id)
-                    WHERE i.profile_id=? AND 1-(e.embedding <=> ?::vector) >= ?
+                    WHERE i.profile_id=? AND 1-(%s <=> ?%s) >= ?%s
                       AND (NOT EXISTS (SELECT 1 FROM policy_corpus.t_policy_attachment ax WHERE ax.document_id=i.document_id)
                            OR att.id IS NOT NULL)
-                    ORDER BY e.embedding <=> ?::vector,c.id LIMIT ?
-                    """)) {
+                    %s
+                    """.formatted(embeddingExpr, vectorCast, embeddingExpr, vectorCast, dimensionFilter, orderBy))) {
                 statement.setString(1, vector);
                 statement.setArray(2, connection.createArrayOf("uuid", scope.kbIds().toArray(UUID[]::new)));
                 statement.setString(3, profile.id()); statement.setString(4, vector);
