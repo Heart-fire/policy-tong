@@ -67,3 +67,7 @@ AGENTS.md
 verification/
 ops/
 
+
+# Python 缓存（holiday-mcp）
+__pycache__/
+*.pyc

@@ -1,7 +1,7 @@
 package io.github.heartfire.policytong.app;
 
 import io.github.heartfire.policytong.policy.agent.AgentStep;
-import io.github.heartfire.policytong.policy.chat.QuickAnswerHistory;
+import io.github.heartfire.policytong.policy.chat.ConversationContextCompressor;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.retrieval.CitationCorrector;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
@@ -52,6 +52,7 @@ public class PolicyApp {
     private final PolicyResearchService researchService;
     private final QuickAnswerQueryRewriter quickAnswerRewriter;
     private final SkillRegistry skillRegistry;
+    private final ConversationContextCompressor contextCompressor;
     @org.springframework.beans.factory.annotation.Value("${policy.generation.first-chunk-timeout-ms:60000}")
     private long generationFirstChunkTimeoutMs = 60_000;
     @org.springframework.beans.factory.annotation.Value("${policy.generation.idle-timeout-ms:30000}")
@@ -81,16 +82,25 @@ public class PolicyApp {
                 SkillRegistry.local(3));
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
                      ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter,
                      PolicyResearchService researchService, SkillRegistry skillRegistry) {
+        this(defaultModel, chatMemory, evidenceService, quickAnswerRewriter, researchService, skillRegistry,
+                ConversationContextCompressor.disabled());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PolicyApp(@Qualifier("dashScopeChatModel") ChatModel defaultModel,
+                     ChatMemory chatMemory, PolicyEvidenceService evidenceService, QuickAnswerQueryRewriter quickAnswerRewriter,
+                     PolicyResearchService researchService, SkillRegistry skillRegistry,
+                     ConversationContextCompressor contextCompressor) {
         this.defaultModel = defaultModel;
         this.chatMemory = chatMemory;
         this.evidenceService = evidenceService;
         this.quickAnswerRewriter = quickAnswerRewriter;
         this.researchService = researchService;
         this.skillRegistry = skillRegistry;
+        this.contextCompressor = contextCompressor == null ? ConversationContextCompressor.disabled() : contextCompressor;
     }
 
     /** 测试用：显式配置最终生成阶段的首块与流空闲超时。 */
@@ -133,7 +143,8 @@ public class PolicyApp {
                                           java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         return Flux.defer(() -> {
-            var history = QuickAnswerHistory.window(question, memory.get(conversationId));
+            var compressed = contextCompressor.compress(conversationId, question, memory.get(conversationId));
+            var history = compressed.history();
             var rewrite = quickAnswerRewriter.rewrite(question, history);
             var diagnostics = new java.util.LinkedHashMap<String, Object>();
             diagnostics.put("rewriteMs", rewrite.elapsedMs());
@@ -163,7 +174,7 @@ public class PolicyApp {
                 output = answerWithEvidence(question, model, options, QA_PROMPT, bundle,
                         history, rewrite, diagnostics);
             }
-            diagnostics.put("historyRounds", history.size() / 2);
+            putHistoryDiagnostics(diagnostics, compressed);
             if (diagnosticsListener != null) diagnosticsListener.accept(withPromptVersions(diagnostics, promptId));
             return rememberTurn(output, memory, conversationId, question);
         });
@@ -235,7 +246,8 @@ public class PolicyApp {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         // 重写与检索在工作线程执行。
         return Flux.defer(() -> {
-            var window = QuickAnswerHistory.window(question, memory.get(conversationId));
+            var compressed = contextCompressor.compress(conversationId, question, memory.get(conversationId));
+            var window = compressed.history();
             var rewrite = quickAnswerRewriter.rewrite(question, window);
             if (rewrite.smallTalk()) {
                 if (diagnosticsListener != null) {
@@ -243,7 +255,7 @@ public class PolicyApp {
                     diagnostics.put("rewriteMs", rewrite.elapsedMs());
                     diagnostics.put("rewriteStatus", rewrite.status());
                     diagnostics.put("rewriteModel", rewrite.modelId());
-                    diagnostics.put("historyRounds", window.size() / 2);
+                    putHistoryDiagnostics(diagnostics, compressed);
                     diagnosticsListener.accept(withPromptVersions(diagnostics, SMALL_TALK_PROMPT));
                 }
                 return rememberTurn(smallTalkAnswer(question, model, options, window), memory, conversationId, question);
@@ -285,7 +297,7 @@ public class PolicyApp {
                             diagnostics.put("rewrittenRegions", rewrite.scope().regions());
                             diagnostics.put("rewrittenScope", rewrite.scope().national() ? "national" : rewrite.scope().unresolved() ? "unresolved" : "local");
                             diagnostics.put("researchMs", elapsedMs(researchStarted));
-                            diagnostics.put("historyRounds", window.size() / 2);
+                            putHistoryDiagnostics(diagnostics, compressed);
                             var shared = withPromptVersions(diagnostics, RESEARCH_PROMPT);
                             if (diagnosticsListener != null) diagnosticsListener.accept(shared);
                             yield answerWithEvidence(question, model, options, RESEARCH_PROMPT,
@@ -313,6 +325,14 @@ public class PolicyApp {
         }).doOnComplete(() -> {
             if (!answer.isEmpty()) memory.add(id, List.of(new UserMessage(question), new AssistantMessage(answer.toString())));
         });
+    }
+
+    private static void putHistoryDiagnostics(Map<String, Object> diagnostics,
+                                              ConversationContextCompressor.Compressed compressed) {
+        diagnostics.put("historyRounds", compressed.recentRounds());
+        diagnostics.put("historyOlderRounds", compressed.olderRounds());
+        diagnostics.put("historySummaryStatus", compressed.status());
+        diagnostics.put("historySummaryChars", compressed.summary() == null ? 0 : compressed.summary().length());
     }
 
     private Flux<StreamEvent> answerWithEvidence(String question, ChatModel model, ChatOptions options, String promptId,
@@ -344,7 +364,7 @@ public class PolicyApp {
         }).toList();
         Flux<StreamEvent> sourceEvent = Flux.just(new StreamEvent("sources", sources));
         boolean research = RESEARCH_PROMPT.equals(promptId);
-        if (bundle.evidence().isEmpty()) {
+        if (bundle.evidence().isEmpty() && bundle.externalResults().isEmpty()) {
             return sourceEvent.concatWithValues(new StreamEvent(null,
                     research ? "本次查证未找到足够依据，暂不能确认当地的具体办理要求。可以在当地政府或政务服务网站核对该事项。"
                             : "当前知识库未找到足够依据。可以切换到深度思考，查找相关官方资料。"));

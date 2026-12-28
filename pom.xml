@@ -218,6 +218,13 @@
             <artifactId>spring-ai-commons</artifactId>
         </dependency>
 
+        <!-- MCP 客户端 SDK：管理后台接入外部 MCP 服务（Streamable HTTP / SSE），工具按需加载 -->
+        <dependency>
+            <groupId>io.modelcontextprotocol.sdk</groupId>
+            <artifactId>mcp</artifactId>
+            <version>0.17.1</version>
+        </dependency>
+
     </dependencies>
 
     <build>

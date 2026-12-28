@@ -24,6 +24,24 @@ spring:
 
 # 问答统一使用 PostgreSQL + pgvector 资料库，不再默认落回旧内存向量库。
 policy:
+  mcp:
+    # 外部 MCP 服务（管理后台接入）：Agent 通过 mcp_load_tools 网关按需加载外部工具定义
+    enabled: ${POLICY_MCP_ENABLED:true}
+    # 服务 URL 是否允许回环地址；生产默认禁止，本地开发在 application-local.yml 放开
+    allow-loopback: ${POLICY_MCP_ALLOW_LOOPBACK:false}
+    # 单次 mcp_load_tools 最多加载的工具数
+    max-tools-per-load: ${POLICY_MCP_MAX_TOOLS_PER_LOAD:8}
+    # 单个外部工具返回文本的最大字符数，超出截断
+    max-output-chars: ${POLICY_MCP_MAX_OUTPUT_CHARS:8000}
+    # 单次深度思考运行累计可加载的外部工具总数（经 DynamicToolProvider 加载），防止多轮加载撑大上下文
+    max-tools-per-run: ${POLICY_MCP_MAX_TOOLS_PER_RUN:12}
+  context:
+    # 会话渐进压缩：近期完整窗口之外的更早轮次压成短摘要（有界上下文，失败降级为原窗口）
+    compress:
+      enabled: ${POLICY_CONTEXT_COMPRESS_ENABLED:true}
+      model: ${POLICY_CONTEXT_COMPRESS_MODEL:qwen3.7-flash}
+      timeout-ms: ${POLICY_CONTEXT_COMPRESS_TIMEOUT_MS:4000}
+      max-input-chars: ${POLICY_CONTEXT_COMPRESS_MAX_INPUT_CHARS:4000}
   runtime:
     # 全局同时运行的 AI 生成任务数（快速回答/深度思考/公文写作共用），多实例共享 Redis 名额
     max-concurrent-runs: ${POLICY_MAX_CONCURRENT_RUNS:10}

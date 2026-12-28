@@ -144,3 +144,46 @@ export function fetchAdminSchedule() {
 export function updateAdminSchedule(payload: any) {
   return request.put<any>({ url: '/api/ai/admin/schedule', data: payload })
 }
+
+/** 外部 MCP 服务管理：连接配置、工具目录同步、工具启停/审批与调用审计 */
+export function fetchMcpServices() {
+  return request.get<any[]>({ url: '/api/ai/admin/mcp-services' })
+}
+
+export function createMcpService(payload: any) {
+  return request.post<any>({ url: '/api/ai/admin/mcp-services', data: payload })
+}
+
+export function updateMcpService(id: string, payload: any) {
+  return request.put<any>({ url: `/api/ai/admin/mcp-services/${id}`, data: payload })
+}
+
+export function deleteMcpService(id: string) {
+  return request.del<any>({ url: `/api/ai/admin/mcp-services/${id}` })
+}
+
+export function testMcpService(id: string) {
+  return request.post<any>({ url: `/api/ai/admin/mcp-services/${id}/test`, data: {} })
+}
+
+export function refreshMcpService(id: string) {
+  return request.post<any>({ url: `/api/ai/admin/mcp-services/${id}/refresh`, data: {} })
+}
+
+export function updateMcpUsage(id: string, usageInstructions: string) {
+  return request.put<any>({ url: `/api/ai/admin/mcp-services/${id}/usage`, data: { usageInstructions } })
+}
+
+export function updateMcpToolSetting(
+  id: string,
+  payload: { toolName: string; enabled?: boolean; requireApproval?: boolean }
+) {
+  return request.put<any>({ url: `/api/ai/admin/mcp-services/${id}/tools/settings`, data: payload })
+}
+
+export function fetchMcpCallLogs(id?: string, limit = 50) {
+  return request.get<any>({
+    url: id ? `/api/ai/admin/mcp-services/${id}/call-logs` : '/api/ai/admin/mcp-services/call-logs',
+    params: { limit }
+  })
+}

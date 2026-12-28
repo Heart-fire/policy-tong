@@ -20,25 +20,54 @@ public final class QuickAnswerHistory {
 
     private QuickAnswerHistory() { }
 
+    /** 完整近期窗口 + 因轮次/预算被移出的更早轮次（用于渐进摘要压缩）；新话题时两者都为空。 */
+    public record Window(List<Message> recent, List<Message> older) {
+        public Window {
+            recent = recent == null ? List.of() : List.copyOf(recent);
+            older = older == null ? List.of() : List.copyOf(older);
+        }
+    }
+
     public static List<Message> window(String currentQuestion, List<Message> history) {
-        if (startsNewTopic(currentQuestion)) return List.of();
+        return split(currentQuestion, history).recent();
+    }
+
+    public static Window split(String currentQuestion, List<Message> history) {
+        if (history == null || history.isEmpty() || startsNewTopic(currentQuestion)) {
+            return new Window(List.of(), List.of());
+        }
         var recent = new ArrayList<Message>();
+        var olderReversed = new ArrayList<Message[]>();
         int remaining = TOKEN_BUDGET;
-        for (int i = history.size() - 1; i > 0 && recent.size() < MAX_ROUNDS * 2; i--) {
+        boolean overflow = false;
+        for (int i = history.size() - 1; i > 0; i--) {
             if (!(history.get(i) instanceof AssistantMessage answer)
                     || !(history.get(i - 1) instanceof UserMessage question)) continue;
             i--;
             String questionText = question.getText();
             String answerText = CITATIONS.matcher(answer.getText()).replaceAll("").strip();
             if (questionText.isBlank() || answerText.isBlank()) continue;
+            if (startsNewTopic(questionText) && (overflow || recent.size() >= MAX_ROUNDS * 2)) {
+                // 已越过窗口且遇到新话题边界：更早内容属于上一个话题，不纳入摘要
+                break;
+            }
             int cost = TOKENS.estimate(questionText) + TOKENS.estimate(answerText) + 12;
-            if (cost > remaining) break;
-            remaining -= cost;
-            recent.add(new AssistantMessage(answerText));
-            recent.add(new UserMessage(questionText));
-            if (startsNewTopic(questionText)) break;
+            if (!overflow && recent.size() < MAX_ROUNDS * 2 && cost <= remaining) {
+                remaining -= cost;
+                recent.add(new AssistantMessage(answerText));
+                recent.add(new UserMessage(questionText));
+                if (startsNewTopic(questionText)) break;
+            } else {
+                overflow = true;
+                olderReversed.add(new Message[]{new UserMessage(question.getText()), new AssistantMessage(answer.getText())});
+            }
         }
-        return List.copyOf(recent.reversed());
+        var older = new ArrayList<Message>();
+        for (int i = olderReversed.size() - 1; i >= 0; i--) {
+            older.add(olderReversed.get(i)[0]);
+            older.add(olderReversed.get(i)[1]);
+        }
+        return new Window(recent.reversed(), older);
     }
 
     private static boolean startsNewTopic(String question) {
