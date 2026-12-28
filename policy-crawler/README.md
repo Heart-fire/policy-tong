@@ -77,7 +77,14 @@ java -cp "target/classes;$(cat target/cp.txt)" io.github.heartfire.policytong.cr
 # 也支持 --batch-id <批次号> 替代 --id
 ```
 
-编排：`ROOT`（列表入口）→ `INDEX`（翻页取最新 N 条、item_md5 去重）→ `GUIDE`（逐条详情解析/正文清洗/附件上传/写 crawl_guide + crawl_attachment + 变更判定；单条失败写 crawl_error 继续）→ `FINALIZE`（从 crawl_guide 重建 Manifest v2 + batch.json，更新 run 状态/分组报告）。支持 stop 标记与 resume（跳过已完成 index，补齐 pending）。
+编排：`ROOT`（登记列表入口）→ `INDEX`（按站点适配器发现条目、批次内 `item_md5` 去重）→ `GUIDE`（逐条抓详情，生成原始页/规范化 HTML/Markdown 并写 `crawl_guide`、`crawl_attachment`、`crawl_error`，做变更判定；单条失败继续）→ `FINALIZE`（从 `crawl_guide` 组装 Manifest v2 Entry，写 `t_capture_manifest` / `t_capture_manifest_entry` 数据库表并产出 report；不再写对象存储 `manifest.jsonl`/`batch.json`）。支持 stop/resume（跳过已完成 index，补齐 pending）。
+
+### 可观测与抓取治理
+
+- 错误分类：`SiteFetchException` 定义 `NETWORK/TIMEOUT/BLOCKED/HTTP_4XX/HTTP_5XX/PARSE/EMPTY`，写入 `crawl_error.error_type`；4xx/PARSE 不重试，BLOCKED/5xx/网络重试。
+- 请求级指标：`crawl_request_metric`（V9）记录每次 HTTP 尝试的 stage/host/url_hash/strategy/status/耗时/重试/错误类型/字节数；`crawl_run.report.requestMetrics` 输出请求数、重试数、错误分布、延迟分位、按 host 统计。
+- 对账：`report.reconciliation` 输出各站点发现/去重/过滤/跳过数量（bjpolicy：declaredPages/pagesFetched/uniqueItems/duplicates；bjpersonal：columnTotal/filteredSubjects/modalSubjects/directSubjects/skippedDirect/districtTotalSum/discoveredDocs/uniqueItems/duplicateUrls/limitReached）。
+- 自适应限速：`AdaptiveThrottle` 按域名 AIMD（成功 ×0.8、封锁/5xx/异常 ×2、上限 30s、±20% 抖动）；`RetryBackoff` 指数退避+抖动。
 
 ### 变更判定（新增 / 变更 / 未变）
 
@@ -104,7 +111,7 @@ API（无登录鉴权，本地管理用，默认仅内网使用）：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/collector/sites` | 站点表（bjpolicy，含 policyCount） |
+| GET | `/api/collector/sites` | 站点表（bjpolicy、bjpersonal，含 policyCount、supported） |
 | GET | `/api/collector/sites/{siteCode}/overview?policyLimit=&policyOffset=` | 站点基本信息 + 报告列表（含 stats/对比批次）+ 政策台账分页 |
 | GET | `/api/collector/runs?site=&status=&limit=&offset=` | 抓取任务列表 |
 | POST | `/api/collector/runs` | 启动抓取（异步），body `{siteCode, limit, batchId?, triggerType?}`；同站点已有运行中任务返回 409 |
@@ -132,8 +139,8 @@ API（无登录鉴权，本地管理用，默认仅内网使用）：
 
 抓取编排 `ROOT → INDEX → GUIDE → FINALIZE` 由 `CrawlPipeline` 统一实现，站点差异通过 `site/SiteAdapter` 注册到 `SiteAdapterRegistry`；当前已注册：
 
-- `bjpolicy`：北京市政策文件（保留原行为）。
-- `bjpersonal`：北京个人服务（`banshi.beijing.gov.cn/subject/minshengfuwu/minshengfuwu.html`），默认只抓 `就业` 栏目。栏目页 73 条中筛出 12 条（9 个弹框项 + 3 个「一件事」直达项，直达项跳过）；弹框项通过 `POST https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/banshi`（`siteCode/appCode=bjzwfw_window&tabCode=yjs&locationCode=..&md5Title=MD5(taskName)&page=..&pageSize=20`）按区展开实施指南 URL；详情页为静态 HTML，解析内嵌 JS 数据生成 Markdown 与规范化 HTML，写入 `normalized/beijing-personal-service/<batch>/<uuid>.md|.html`，并填入 Manifest v2 的 `markdown`/`normalized_html`。附件仅登记 pending 链接。
+- `bjpolicy`：北京市政策文件；抓取阶段生成 `<article>` 规范化 HTML + Markdown（`parserRecipe=bjpolicy-detail-v1`），下载附件/图片并按哈希存原件。
+- `bjpersonal`：北京个人服务（`banshi.beijing.gov.cn/subject/minshengfuwu/minshengfuwu.html`），默认只抓 `就业` 栏目。栏目页 73 条中筛出 12 条（9 个弹框项 + 3 个「一件事」直达项，直达项跳过）；弹框项通过 `POST https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/banshi`（`siteCode/appCode=bjzwfw_window&tabCode=yjs&locationCode=..&md5Title=MD5(taskName)&page=..&pageSize=20`）按区展开实施指南 URL；详情页为静态 HTML，解析内嵌 JS 数据生成 Markdown 与规范化 HTML（`parserRecipe=bjpersonal-guide-v1`），写入 `normalized/beijing-personal-service/<batch>/<uuid>.md|.html`，并填入 Manifest v2 的 `markdown`/`normalized_html`。附件仅登记 pending 链接。
 
 运行示例：
 
