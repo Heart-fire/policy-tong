@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -324,5 +325,51 @@ class PolicyAgentEngineTest {
                 return ToolResult.ok("ok");
             }
         };
+    }
+
+    @Test void readOnlyToolTimeoutAbandonsWithoutInterruptingWorker() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        AtomicBoolean completed = new AtomicBoolean();
+        AgentTool slowReadOnly = new AgentTool() {
+            @Override public String name() { return "search_knowledge"; }
+            @Override public String description() { return "慢查询工具"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\"}"; }
+            @Override public long timeoutMs() { return 100L; }
+            @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) throws Exception {
+                started.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                    completed.set(true);
+                } catch (InterruptedException e) {
+                    interrupted.set(true);
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("interrupted");
+                } finally {
+                    finished.countDown();
+                }
+                return ToolResult.ok("late", List.of(), Map.of());
+            }
+        };
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q\"}"), "结束");
+        var config = new AgentConfig(2, 2_000, 5_000, 8_000, 2, 0, 4, 5_000, 1);
+        var events = new PolicyAgentEngine(config)
+                .run("系统", "问题", List.of(), model, null,
+                        new ToolRegistry(List.of(slowReadOnly)), CONTEXT)
+                .collectList().block();
+        assertTrue(started.await(1, TimeUnit.SECONDS));
+        var ends = events.stream().filter(e -> e instanceof PolicyAgentEngine.ToolEnd)
+                .map(e -> (PolicyAgentEngine.ToolEnd) e).toList();
+        assertEquals(1, ends.size());
+        assertEquals("FAILED", ends.getFirst().step().status());
+        assertTrue(ends.getFirst().step().outputSummary().contains("工具执行超时"));
+        assertFalse(interrupted.get(), "只读工具超时不应中断仍在执行 JDBC/HTTP 的线程");
+        release.countDown();
+        assertTrue(finished.await(2, TimeUnit.SECONDS));
+        assertTrue(completed.get());
+        assertFalse(interrupted.get());
     }
 }
