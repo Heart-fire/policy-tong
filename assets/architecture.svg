@@ -225,7 +225,7 @@
 <text x="852" y="598" font-size="9.8" fill="#64748b">结果隔离 · 不算政策原文</text>
   <rect x="164" y="668" width="198" height="86" rx="12" fill="#ffffff" stroke="#7dd3fc" stroke-width="1.4" filter="url(#shadow)"/>
 <text x="189" y="700" text-anchor="middle" font-size="18">🗄️</text>
-<text x="210" y="695" font-size="12.8" font-weight="700" fill="#1e293b">PostgreSQL 16 + pgvector</text>
+<text x="210" y="695" font-size="12.8" font-weight="700" fill="#1e293b">PostgreSQL + pgvector</text>
 <text x="210" y="712" font-size="9.8" fill="#64748b">政策库 / 账号库</text>
 <text x="210" y="726" font-size="9.8" fill="#64748b">会话库 / 抓取库</text>
 <text x="210" y="740" font-size="9.8" fill="#64748b">版本 · 分块 · 向量 · 发布指针</text>
@@ -242,8 +242,8 @@
   <rect x="806" y="668" width="198" height="86" rx="12" fill="#ffffff" stroke="#7dd3fc" stroke-width="1.4" filter="url(#shadow)"/>
 <text x="831" y="700" text-anchor="middle" font-size="18">☁️</text>
 <text x="852" y="695" font-size="12.8" font-weight="700" fill="#1e293b">外部服务</text>
-<text x="852" y="712" font-size="9.8" fill="#64748b">DeepSeek / 通义千问 · 向量化</text>
-<text x="852" y="726" font-size="9.8" fill="#64748b">MinerU OCR · 外部 MCP 服务</text>
+<text x="852" y="712" font-size="9.8" fill="#64748b">DeepSeek / 通义千问</text>
+<text x="852" y="726" font-size="9.8" fill="#64748b">向量化 · MinerU OCR · 外部 MCP</text>
   <rect x="164" y="796" width="264" height="82" rx="12" fill="#ffffff" stroke="#5eead4" stroke-width="1.4" filter="url(#shadow)"/>
 <text x="189" y="828" text-anchor="middle" font-size="18">🕷️</text>
 <text x="210" y="823" font-size="14" font-weight="700" fill="#1e293b">抓取服务</text>
