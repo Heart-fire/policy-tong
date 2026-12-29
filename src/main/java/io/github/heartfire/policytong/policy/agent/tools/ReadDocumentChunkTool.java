@@ -75,7 +75,7 @@ public class ReadDocumentChunkTool implements AgentTool {
                     .append(title).append("》 位置：")
                     .append(itemLocation).append(" | 地区：")
                     .append(metadata.getOrDefault("region", "未标注")).append("\n  ")
-                    .append(SearchKnowledgeTool.abbreviate(document.getText(), 1500)).append("\n");
+                    .append(document.getText() == null ? "" : document.getText()).append("\n");
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("chunkId", document.getId());
             item.put("documentId", metadata.getOrDefault("document_id", ""));

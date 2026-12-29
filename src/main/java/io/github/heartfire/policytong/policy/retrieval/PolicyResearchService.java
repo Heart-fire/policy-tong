@@ -7,6 +7,7 @@ import io.github.heartfire.policytong.policy.agent.PolicyAgentEngine;
 import io.github.heartfire.policytong.policy.agent.ToolContext;
 import io.github.heartfire.policytong.policy.agent.ToolRegistry;
 import io.github.heartfire.policytong.policy.agent.tools.SearchKnowledgeTool;
+import io.github.heartfire.policytong.policy.context.ContextBudget;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.skill.Skill;
 import io.github.heartfire.policytong.policy.skill.SkillMatchContext;
@@ -49,9 +50,10 @@ public class PolicyResearchService {
                                  @org.springframework.beans.factory.annotation.Value("${policy.research.max-tool-calls:8}") int maxToolCalls,
                                  @org.springframework.beans.factory.annotation.Value("${policy.research.time-budget-ms:60000}") long timeBudgetMs,
                                  SkillRegistry skillRegistry,
-                                 @org.springframework.beans.factory.annotation.Value("${policy.mcp.max-tools-per-run:12}") int maxMcpToolsPerRun) {
+                                 @org.springframework.beans.factory.annotation.Value("${policy.mcp.max-tools-per-run:12}") int maxMcpToolsPerRun,
+                                 @org.springframework.beans.factory.annotation.Value("${policy.context.window-tokens:200000}") int contextWindowTokens) {
         this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
-                120_000L, 60_000L, 8_000, 4, 2,
+                120_000L, 60_000L, Math.max(500, ContextBudget.toolResultBudget(contextWindowTokens)), 4, 2,
                 maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2),
                 skillRegistry == null ? SkillRegistry.local(3) : skillRegistry, maxMcpToolsPerRun);
     }
@@ -59,7 +61,7 @@ public class PolicyResearchService {
     public PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools,
                                  int maxIterations, int maxToolCalls, long timeBudgetMs) {
         this(evidenceService, tools, new AgentConfig(maxIterations <= 0 ? 6 : Math.min(maxIterations, 20),
-                120_000L, 60_000L, 8_000, 4, 2,
+                120_000L, 60_000L, ContextBudget.toolResultBudget(ContextBudget.DEFAULT_CONTEXT_WINDOW_TOKENS), 4, 2,
                 maxToolCalls <= 0 ? 8 : Math.min(maxToolCalls, 20), Math.max(1_000L, timeBudgetMs), 2),
                 SkillRegistry.local(3), 12);
     }
@@ -134,7 +136,9 @@ public class PolicyResearchService {
                     Map.of("agentStopReason", "no_available_source"))));
         }
         long startedNanos = System.nanoTime();
-        return engine.run(systemPrompt, question, List.<Message>of(), model, options, availableTools, context, stopPolicy, sourcePlan)
+        java.util.List<PolicyAgentEngine.ModelCallUsage> usages = new java.util.concurrent.CopyOnWriteArrayList<>();
+        return engine.run(systemPrompt, question, List.<Message>of(), model, options, availableTools, context, stopPolicy,
+                        sourcePlan, usages::add)
                 .concatMap(event -> switch (event) {
                     case PolicyAgentEngine.ToolStart start -> Flux.just(new Trace(start.step()));
                     case PolicyAgentEngine.ToolEnd end -> Flux.just(new Trace(end.step()));
@@ -154,6 +158,26 @@ public class PolicyResearchService {
                         diagnostics.put("researchSourceRoute", localAllowed ? "knowledge_or_web" : "web");
                         diagnostics.put("intents", intents.stream().sorted().toList());
                         diagnostics.put("skills", matchedSkills.stream().map(skillRegistry::versionTag).toList());
+                        long promptTokens = usages.stream().mapToLong(PolicyAgentEngine.ModelCallUsage::promptTokens).sum();
+                        long completionTokens = usages.stream().mapToLong(PolicyAgentEngine.ModelCallUsage::completionTokens).sum();
+                        long totalTokens = usages.stream().mapToLong(PolicyAgentEngine.ModelCallUsage::totalTokens).sum();
+                        diagnostics.put("llmPromptTokens", promptTokens);
+                        diagnostics.put("llmCompletionTokens", completionTokens);
+                        diagnostics.put("llmTotalTokens", totalTokens);
+                        diagnostics.put("llmCallsWithUsage", usages.size());
+                        java.util.List<Map<String, Object>> callDetails = new java.util.ArrayList<>();
+                        int callIndex = 0;
+                        for (PolicyAgentEngine.ModelCallUsage usage : usages) {
+                            Map<String, Object> detail = new LinkedHashMap<>();
+                            detail.put("index", ++callIndex);
+                            detail.put("promptTokens", usage.promptTokens());
+                            detail.put("completionTokens", usage.completionTokens());
+                            detail.put("totalTokens", usage.totalTokens());
+                            detail.put("durationMs", usage.durationMs());
+                            detail.put("startEpochNanos", usage.startEpochNanos());
+                            callDetails.add(detail);
+                        }
+                        diagnostics.put("llmCallUsages", callDetails);
                         var bundle = evidenceService.assembleAgentEvidence(question, currentQuestion, requestDate,
                                 finished.documents().stream().filter(context::accepts).toList(),
                                 evidenceService.searchLimit(), requestedRegion, diagnostics);

@@ -40,6 +40,10 @@ public final class PolicyAgentEngine {
     public record Stats(int rounds, int llmCalls, int toolCalls, int failedToolCalls, int duplicateCalls,
                         boolean degraded, String stopReason) { }
 
+    /** 单次 ReAct 轮次模型调用的真实 token 用量（来自模型响应 metadata.usage）。 */
+    public record ModelCallUsage(long promptTokens, long completionTokens, long totalTokens, long durationMs,
+                                 long startEpochNanos) { }
+
     public sealed interface Event permits ToolStart, ToolEnd, ThinkingStep, Finished { }
     public record ToolStart(String callId, String toolName, String inputSummary, AgentStep step) implements Event { }
     public record ThinkingStep(AgentStep step) implements Event { }
@@ -87,6 +91,14 @@ public final class PolicyAgentEngine {
     public Flux<Event> run(String systemPrompt, String userQuestion, List<Message> history, ChatModel model,
                            ChatOptions baseOptions, ToolRegistry registry, ToolContext context,
                            EvidenceGapPolicy gapPolicy, SourcePlan sourcePlan) {
+        return run(systemPrompt, userQuestion, history, model, baseOptions, registry, context, gapPolicy, sourcePlan, null);
+    }
+
+    /** usageListener 非空时，在每次模型调用完成后上报真实 token 用量。 */
+    public Flux<Event> run(String systemPrompt, String userQuestion, List<Message> history, ChatModel model,
+                           ChatOptions baseOptions, ToolRegistry registry, ToolContext context,
+                           EvidenceGapPolicy gapPolicy, SourcePlan sourcePlan,
+                           java.util.function.Consumer<ModelCallUsage> usageListener) {
         return Flux.create(sink -> {
             var sequence = new AtomicInteger();
             var documents = new LinkedHashMap<String, Document>();
@@ -136,8 +148,8 @@ public final class PolicyAgentEngine {
                                 .forEach(document -> documents.putIfAbsent(document.getId(), document));
                         sink.next(new ToolEnd(invocation.callId(), selected, completedStep(invocation, outcome, running),
                                 result.success(), result.documents().size()));
-                        observations.put(selected, truncate(result.success() ? result.output()
-                                : "工具执行失败：" + result.error(), config.maxToolCallOutputChars()));
+                        observations.put(selected, result.success() ? result.output()
+                                : "工具执行失败：" + result.error());
                         if (web || sourcePlan.applicable().test(List.copyOf(documents.values()))) break;
                         activeRegistry = new ToolRegistry(registry.all().stream().filter(tool ->
                                 !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
@@ -166,10 +178,14 @@ public final class PolicyAgentEngine {
                     }
                     int coverageBefore = gapPolicy == null ? 0 : gapPolicy.coveredGaps(List.copyOf(documents.values()));
                     ChatResponse response;
+                    long modelStartedNanos = System.nanoTime();
+                    long modelStartedEpochNanos = System.currentTimeMillis() * 1_000_000L;
                     try {
-                        response = callWithRetry(model, prompt(messages, toolOptions), sink,
-                                Math.min(config.llmTimeoutMs(), Math.max(1L, remainingMs)));
+                        response = callWithRetry(model,
+                                prompt(ToolResultTrimmer.trimToBudget(messages, config.maxToolResultTokens()), toolOptions),
+                                sink, Math.min(config.llmTimeoutMs(), Math.max(1L, remainingMs)));
                         llmCalls++;
+                        notifyUsage(usageListener, response, modelStartedNanos, modelStartedEpochNanos);
                     } catch (CancellationException e) {
                         throw e;
                     } catch (RuntimeException error) {
@@ -273,7 +289,7 @@ public final class PolicyAgentEngine {
                                     + String.join("、", skipped) + "；请直接使用已加载工具或联网搜索完成当前任务）";
                         }
                         responses.add(new ToolResponseMessage.ToolResponse(invocation.callId(), invocation.call().name(),
-                                truncate(data, config.maxToolCallOutputChars())));
+                                data));
                     }
                     messages.add(ToolResponseMessage.builder().responses(responses).build());
                     rounds++;
@@ -375,6 +391,23 @@ public final class PolicyAgentEngine {
             if (!transientError(last)) break;
         }
         throw last == null ? new IllegalStateException("模型调用失败") : last;
+    }
+
+    private static void notifyUsage(java.util.function.Consumer<ModelCallUsage> listener, ChatResponse response,
+                                    long startedNanos, long startedEpochNanos) {
+        if (listener == null || response == null || response.getMetadata() == null) return;
+        var usage = response.getMetadata().getUsage();
+        if (usage == null) return;
+        long prompt = usage.getPromptTokens() == null ? 0L : usage.getPromptTokens();
+        long completion = usage.getCompletionTokens() == null ? 0L : usage.getCompletionTokens();
+        long total = usage.getTotalTokens() == null ? prompt + completion : usage.getTotalTokens();
+        if (prompt <= 0 && completion <= 0 && total <= 0) return;
+        try {
+            listener.accept(new ModelCallUsage(prompt, completion, total,
+                    Math.max(0L, (System.nanoTime() - startedNanos) / 1_000_000L), startedEpochNanos));
+        } catch (RuntimeException ignored) {
+            // 用量观测异常不影响主流程
+        }
     }
 
     private static boolean transientError(RuntimeException error) {
@@ -559,11 +592,6 @@ public final class PolicyAgentEngine {
         var sb = new StringBuilder(text == null ? "" : text.strip());
         for (AssistantMessage.ToolCall call : calls) sb.append('|').append(call.name()).append(':').append(call.arguments());
         return sb.toString();
-    }
-
-    private static String truncate(String text, int max) {
-        if (text == null) return "";
-        return text.length() <= max ? text : text.substring(0, max) + "…（输出已截断）";
     }
 
     private static String preview(String text, int max) {

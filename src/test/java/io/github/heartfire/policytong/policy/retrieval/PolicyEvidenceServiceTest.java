@@ -175,4 +175,31 @@ class PolicyEvidenceServiceTest {
         var oldBefore = before.evidence().stream().filter(item -> item.text().contains("旧办法规定")).findFirst().orElseThrow();
         assertNotEquals("ABOLISHED", oldBefore.effectiveStatus(), "基准日早于废止通知生效日时不得标为已废止");
     }
+
+    @Test void lowRelevanceHugeAttachmentIsNotExpandedInPromptButEvidenceStaysComplete() {
+        String hugeTable = "| 序号 | 职权编码 | 违法行为目录 | 法律依据 | 裁量基准 |\n".repeat(4000);
+        Document relevant = new Document("申请人需提交本人身份证、户口本、银行卡原件。", Map.of(
+                "title", "海淀区鼓励登记失业人员灵活就业社会保险补贴办法",
+                "location", "html > p:nth-child(16)", "validity_status", "VALID",
+                "source_url", "https://www.beijing.gov.cn/a"));
+        Document unrelatedAttachment = new Document(hugeTable, Map.of(
+                "title", "北京市人力资源和社会保障局关于修订印发《北京市人力资源社会保障行政处罚裁量基准表》的通知 附件：裁量基准表",
+                "location", "mineru:p1；table", "validity_status", "VALID",
+                "source_url", "https://www.beijing.gov.cn/b"));
+        String question = "海淀区灵活就业社保补贴，线下办理要带什么材料？";
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(rewriter.doQueryRewrite(any())).thenReturn(question);
+        when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(relevant, unrelatedAttachment));
+        var bundle = new PolicyEvidenceService(store, rewriter, 5, 0.6).retrieve(question, DAY);
+
+        assertEquals(2, bundle.evidence().size(), "证据池不因 prompt 相关度筛选而丢证据");
+        String context = bundle.context();
+        assertTrue(context.contains("申请人需提交本人身份证、户口本、银行卡原件"), "高相关证据应完整展开");
+        assertTrue(context.contains("相关度较低"), "低相关证据应显式标记未展开");
+        assertTrue(context.contains("裁量基准表"), "低相关证据仍保留编号/标题条目");
+        assertFalse(context.contains(hugeTable), "超长无关附件不应整段进入 prompt");
+        assertTrue(context.length() < hugeTable.length(), "prompt 上下文应显著缩短");
+        assertEquals(hugeTable, bundle.evidence().get(1).text(), "Evidence 原文必须保持完整");
+    }
 }

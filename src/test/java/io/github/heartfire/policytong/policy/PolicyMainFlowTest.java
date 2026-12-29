@@ -357,10 +357,16 @@ class PolicyMainFlowTest {
         VectorStore store = mock(VectorStore.class); QueryRewriter rewriter = mock(QueryRewriter.class);
         when(rewriter.doQueryRewrite("q")).thenReturn("q");
         when(store.similaritySearch(any(SearchRequest.class))).thenReturn(java.util.stream.IntStream.range(0, 10)
-                .mapToObj(i -> new Document("x".repeat(10_000), Map.of("source_url", "file:///private"))).toList());
+                .mapToObj(i -> new Document("x".repeat(10_000) + i, Map.of("source_url", "file:///private"))).toList());
         var bundle = new PolicyEvidenceService(store, rewriter, 5, 0.6).retrieve("q");
-        assertTrue(bundle.evidence().stream().mapToInt(e -> e.text().length()).sum() <= 18_000);
+        // Evidence 保留完整原文供引用原文展示；预算只作用于回答 prompt 的上下文渲染。
+        assertTrue(bundle.evidence().getFirst().text().length() >= 10_000);
+        assertTrue(bundle.evidence().stream().mapToInt(e -> e.text().length()).sum() > 18_000);
         assertNull(bundle.evidence().getFirst().sourceUrl());
+        String budgeted = bundle.context(300);
+        assertTrue(budgeted.contains("上下文预算") || budgeted.contains("[E1]"),
+                "超出上下文预算时应给出显式展开/省略标记");
+        assertTrue(budgeted.length() < bundle.context().length());
     }
 
     @Test void analysisModeUsesKnowledgeBaseEvidenceAndAnalysisSkillOnly() {
@@ -587,6 +593,7 @@ class PolicyMainFlowTest {
         assertTrue(system.contains("回答格式规则"));
         assertTrue(system.contains("不再用文字逐条复述"));
         assertTrue(system.contains("节点总数控制在 8 个以内"));
+        assertTrue(system.contains("严禁向用户提及"), "提示词应禁止向用户暴露摘要/压缩等内部机制");
     }
 
     @Test void explicitAsOfControlsBoundaryEffectiveness() {

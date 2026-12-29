@@ -24,6 +24,13 @@ spring:
 
 # 问答统一使用 PostgreSQL + pgvector 资料库，不再默认落回旧内存向量库。
 policy:
+  tracing:
+    # 将深度思考/问答运行轨迹通过 OTLP 上报到官方 Langfuse（本地自部署如 http://127.0.0.1:3100 或 Langfuse Cloud）；未配置地址或密钥时不启用
+    langfuse:
+      enabled: ${LANGFUSE_TRACING_ENABLED:true}
+      base-url: ${LANGFUSE_BASE_URL:}
+      public-key: ${LANGFUSE_PUBLIC_KEY:}
+      secret-key: ${LANGFUSE_SECRET_KEY:}
   mcp:
     # 外部 MCP 服务（管理后台接入）：Agent 通过 mcp_load_tools 网关按需加载外部工具定义
     enabled: ${POLICY_MCP_ENABLED:true}
@@ -36,12 +43,15 @@ policy:
     # 单次深度思考运行累计可加载的外部工具总数（经 DynamicToolProvider 加载），防止多轮加载撑大上下文
     max-tools-per-run: ${POLICY_MCP_MAX_TOOLS_PER_RUN:12}
   context:
-    # 会话渐进压缩：近期完整窗口之外的更早轮次压成短摘要（有界上下文，失败降级为原窗口）
+    # 模型上下文窗口 token 数，用于按 20% 比例推导工具结果/证据渲染预算（夹在 8192-32768 token）
+    window-tokens: ${POLICY_CONTEXT_WINDOW_TOKENS:200000}
+    # 会话滚动压缩：近期完整窗口之外的更早轮次滚动并入摘要（checkpoint 增量更新；超时/失败降级原文归档）
     compress:
       enabled: ${POLICY_CONTEXT_COMPRESS_ENABLED:true}
       model: ${POLICY_CONTEXT_COMPRESS_MODEL:qwen3.7-flash}
       timeout-ms: ${POLICY_CONTEXT_COMPRESS_TIMEOUT_MS:4000}
-      max-input-chars: ${POLICY_CONTEXT_COMPRESS_MAX_INPUT_CHARS:4000}
+      # 摘要模型失败时的原文归档字符预算（保留已有摘要 + 最新旧轮次，显式标注省略条数）
+      fallback-max-chars: ${POLICY_CONTEXT_COMPRESS_FALLBACK_MAX_CHARS:1200}
   runtime:
     # 全局同时运行的 AI 生成任务数（快速回答/深度思考/公文写作共用），多实例共享 Redis 名额
     max-concurrent-runs: ${POLICY_MAX_CONCURRENT_RUNS:10}

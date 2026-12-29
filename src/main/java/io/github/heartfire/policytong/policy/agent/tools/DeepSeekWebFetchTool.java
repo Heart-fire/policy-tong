@@ -78,7 +78,7 @@ public class DeepSeekWebFetchTool implements AgentTool {
             Document document = Document.builder().id(id).text(shown).metadata(metadata).build();
             if (!context.accepts(document)) return ToolResult.ok("该网页的适用范围与本轮问题不符。", List.of());
             String output = "抓取网页：" + title + "\nURL：" + raw + "\n"
-                    + (truncated ? "（正文已截断至 " + MAX_CONTENT_CHARS + " 字符）\n" : "")
+                    + (truncated ? "（抓取正文超过 " + MAX_CONTENT_CHARS + " 字符，已保留前 " + MAX_CONTENT_CHARS + " 字符）\n" : "")
                     + "正文：\n" + shown;
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("kind", "web_fetch");

@@ -372,4 +372,42 @@ class PolicyAgentEngineTest {
         assertTrue(completed.get());
         assertFalse(interrupted.get());
     }
+
+    @Test void toolOutputsAreCompactedOnlyInPromptCopyWithExplicitMarker() {
+        String big = "工具正文".repeat(1_500);
+        AgentTool largeTool = new AgentTool() {
+            @Override public String name() { return "search_knowledge"; }
+            @Override public String description() { return "大输出工具"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}"; }
+            @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) {
+                String query = args.path("query").asText();
+                return ToolResult.ok("结果 " + query + "：" + big,
+                        List.of(new Document("doc-" + query, "证据 " + query, Map.of("title", "测试政策"))),
+                        Map.of("kind", "search_knowledge"));
+            }
+        };
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"old\"}"),
+                ScriptedModel.toolCall("c2", "search_knowledge", "{\"query\":\"new\"}"), "结束");
+        var config = new AgentConfig(4, 10_000, 10_000, 1_200, 2, 0, 4, 5_000, 2);
+        var events = new PolicyAgentEngine(config)
+                .run("系统", "问题", List.of(), model, null, new ToolRegistry(List.of(largeTool)), CONTEXT)
+                .collectList().block();
+        assertNotNull(events);
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertEquals(2, finished.documents().size(), "裁剪只影响发给模型的副本，不影响证据池文档");
+        assertEquals(2, finished.stats().toolCalls());
+        var toolMessages = model.prompts.get(2).getInstructions().stream()
+                .filter(m -> m instanceof ToolResponseMessage).map(m -> (ToolResponseMessage) m).toList();
+        assertEquals(2, toolMessages.size());
+        String first = toolMessages.get(0).getResponses().getFirst().responseData();
+        String second = toolMessages.get(1).getResponses().getFirst().responseData();
+        assertTrue(first.contains("工具结果已压缩"), "超出预算的旧结果应变为显式压缩标记");
+        assertFalse(first.contains(big), "旧结果不应完整进入模型上下文");
+        assertTrue(second.contains("工具结果预览已省略"), "最新结果应优先获得预算并保留头尾预览");
+        assertTrue(second.length() < big.length());
+        var ends = events.stream().filter(e -> e instanceof PolicyAgentEngine.ToolEnd)
+                .map(e -> (PolicyAgentEngine.ToolEnd) e).toList();
+        assertTrue(ends.stream().allMatch(PolicyAgentEngine.ToolEnd::success));
+    }
 }

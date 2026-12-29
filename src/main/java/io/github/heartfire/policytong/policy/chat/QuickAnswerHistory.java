@@ -12,6 +12,10 @@ import java.util.regex.Pattern;
 /** 快答只回放最近的完整轮次，并限制历史输入的估算 token。 */
 public final class QuickAnswerHistory {
     public static final int MAX_ROUNDS = 5;
+    /** 从数据库加载的历史轮次上限：近期窗口之外的交由滚动压缩摘要，避免加载层提前静默截断。 */
+    public static final int HISTORY_LOAD_ROUNDS = 40;
+    /** 进程内记忆窗口：40 轮（问+答共 80 条），与 HISTORY_LOAD_ROUNDS 对齐。 */
+    public static final int HISTORY_LOAD_MESSAGES = HISTORY_LOAD_ROUNDS * 2;
     private static final int TOKEN_BUDGET = 2048;
     private static final JTokkitTokenCountEstimator TOKENS = new JTokkitTokenCountEstimator();
     private static final Pattern CITATIONS = Pattern.compile("[\\[［]E\\d+[\\]］]");

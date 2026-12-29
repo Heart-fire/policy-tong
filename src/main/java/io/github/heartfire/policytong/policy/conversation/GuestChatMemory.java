@@ -1,5 +1,6 @@
 package io.github.heartfire.policytong.policy.conversation;
 
+import io.github.heartfire.policytong.policy.chat.QuickAnswerHistory;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.messages.Message;
@@ -27,7 +28,9 @@ public final class GuestChatMemory implements ChatMemory {
     @Override public synchronized void add(String conversationId, List<Message> messages) {
         evictExpired();
         Entry previous = entries.get(conversationId);
-        ChatMemory memory = previous == null ? MessageWindowChatMemory.builder().maxMessages(20).build() : previous.memory();
+        ChatMemory memory = previous == null
+                ? MessageWindowChatMemory.builder().maxMessages(QuickAnswerHistory.HISTORY_LOAD_MESSAGES).build()
+                : previous.memory();
         memory.add(conversationId, messages);
         entries.put(conversationId, new Entry(memory, clock.millis() + ttlMillis));
         while (entries.size() > capacity) entries.remove(entries.keySet().iterator().next());
