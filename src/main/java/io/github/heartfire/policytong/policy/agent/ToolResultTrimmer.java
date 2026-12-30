@@ -6,13 +6,15 @@ import org.springframework.ai.chat.messages.ToolResponseMessage;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 工具结果上下文预算裁剪：参考 WeKnora observe.go 的 trimToolResultsToBudget。
+ * 工具结果上下文裁剪：参考 WeKnora observe.go 的 trimToolResultsToBudget。
  * 只生成“下一次模型调用”的消息副本：不修改 ToolResult、证据池、SSE 步骤与持久化数据；
  * assistant 的 tool_calls 消息保持不变，保证调用/响应一一配对。
- * 超出预算时先把每条工具结果替换为带原始长度的显式压缩标记，再从新到旧分配剩余预算：
- * 放得下就保留完整结果，放不下就保留头 1/4 + 尾 3/4 的最大可容纳预览。
+ * 深度思考多轮时，发给模型的 tool 消息统一替换为带证据句柄的压缩摘要（由 ToolMessageCompactor 生成），
+ * 完整输出仍留在 ToolResult 与证据池；无法生成摘要（未知工具、结构化协议结果等）或压缩后仍超出预算时，
+ * 再走带原始长度的显式压缩标记与从新到旧的预算分配（头 1/4 + 尾 3/4 预览）。
  */
 public final class ToolResultTrimmer {
     private static final String STRUCTURED_PROTOCOL_TOOL = "mcp_load_tools";
@@ -23,6 +25,39 @@ public final class ToolResultTrimmer {
 
     private record Unit(int messageIndex, int responseIndex, String id, String name, String data,
                         int fullDataTokens, int markerDataTokens, String marker) { }
+
+    /**
+     * 生成本次模型调用的消息副本：全部 tool 消息（保留 mcp_load_tools 协议结果）替换为
+     * compactByCallId 中的压缩摘要，再按总预算兜底裁剪；原始 messages、ToolResult 与证据池不被修改。
+     */
+    public static List<Message> prepareForModel(List<Message> messages, int budgetTokens,
+                                                Map<String, String> compactByCallId) {
+        if (messages == null || messages.isEmpty()) return messages;
+        List<Message> copy = null;
+        if (compactByCallId != null && !compactByCallId.isEmpty()) {
+            for (int i = 0; i < messages.size(); i++) {
+                if (!(messages.get(i) instanceof ToolResponseMessage toolMessage)) continue;
+                List<ToolResponseMessage.ToolResponse> responses = toolMessage.getResponses();
+                if (responses == null || responses.isEmpty()) continue;
+                List<ToolResponseMessage.ToolResponse> rebuilt = new ArrayList<>(responses.size());
+                boolean changed = false;
+                for (ToolResponseMessage.ToolResponse response : responses) {
+                    String compact = STRUCTURED_PROTOCOL_TOOL.equals(response.name())
+                            ? null : compactByCallId.get(response.id());
+                    if (compact != null && !compact.equals(response.responseData())) {
+                        rebuilt.add(new ToolResponseMessage.ToolResponse(response.id(), response.name(), compact));
+                        changed = true;
+                    } else {
+                        rebuilt.add(response);
+                    }
+                }
+                if (!changed) continue;
+                if (copy == null) copy = new ArrayList<>(messages);
+                copy.set(i, ToolResponseMessage.builder().responses(rebuilt).build());
+            }
+        }
+        return trimToBudget(copy == null ? messages : copy, budgetTokens);
+    }
 
     public static List<Message> trimToBudget(List<Message> messages, int budgetTokens) {
         if (messages == null || messages.isEmpty() || budgetTokens <= 0) return messages;

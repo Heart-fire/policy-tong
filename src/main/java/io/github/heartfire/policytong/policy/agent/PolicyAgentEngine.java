@@ -121,13 +121,16 @@ public final class PolicyAgentEngine {
             messages.add(new SystemMessage(systemPrompt == null ? "" : systemPrompt));
             if (history != null) messages.addAll(history);
             messages.add(new UserMessage(userQuestion));
+            // 历史轮次回放用的压缩摘要，按 tool call id 关联；只影响发给模型的副本，不改 ToolResult 与证据池。
+            var compactByCallId = new LinkedHashMap<String, String>();
+            var seenToolHandles = new LinkedHashSet<String>();
 
             var activeRegistry = registry;
             var attempted = new LinkedHashSet<String>();
             try {
                 if (sourcePlan != null) {
                     String selected = sourcePlan.firstTool();
-                    var observations = new LinkedHashMap<String, String>();
+                    var firstDigest = new ArrayList<String>();
                     do {
                         checkActive(sink);
                         boolean web = "web_search".equals(selected);
@@ -148,16 +151,19 @@ public final class PolicyAgentEngine {
                                 .forEach(document -> documents.putIfAbsent(document.getId(), document));
                         sink.next(new ToolEnd(invocation.callId(), selected, completedStep(invocation, outcome, running),
                                 result.success(), result.documents().size()));
-                        observations.put(selected, result.success() ? result.output()
+                        firstDigest.add(result.success()
+                                ? ToolMessageCompactor.compact(selected, result, seenToolHandles)
                                 : "工具执行失败：" + result.error());
                         if (web || sourcePlan.applicable().test(List.copyOf(documents.values()))) break;
                         activeRegistry = new ToolRegistry(registry.all().stream().filter(tool ->
                                 !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
                         selected = "web_search";
                     } while (toolCalls < config.maxToolCalls() && System.nanoTime() < deadlineNanos);
-                    // 首次查证由服务端执行，作为资料输入；工具消息仅承接模型实际发出的调用。
+                    // 服务端首轮查证结果以“句柄+摘要”纯文本放入用户消息（避免 JSON 转义膨胀与整段重复），
+                    // 完整正文已进入证据池供回答阶段引用；模型需要时可按 chunkId/URL 回读。
                     messages.set(messages.size() - 1, new UserMessage(userQuestion
-                            + "\n\n服务端首轮查证结果（仅供核对）：\n" + CorpusFiles.JSON.valueToTree(observations)));
+                            + "\n\n服务端首轮查证结果（完整正文已入证据池；需要时可按 chunkId/URL 回读）：\n"
+                            + String.join("\n", firstDigest)));
                 }
                 while (rounds < config.maxIterations()) {
                     checkActive(sink);
@@ -182,7 +188,7 @@ public final class PolicyAgentEngine {
                     long modelStartedEpochNanos = System.currentTimeMillis() * 1_000_000L;
                     try {
                         response = callWithRetry(model,
-                                prompt(ToolResultTrimmer.trimToBudget(messages, config.maxToolResultTokens()), toolOptions),
+                                prompt(ToolResultTrimmer.prepareForModel(messages, config.maxToolResultTokens(), compactByCallId), toolOptions),
                                 sink, Math.min(config.llmTimeoutMs(), Math.max(1L, remainingMs)));
                         llmCalls++;
                         notifyUsage(usageListener, response, modelStartedNanos, modelStartedEpochNanos);
@@ -284,9 +290,13 @@ public final class PolicyAgentEngine {
                                 result.success(), result.documents().size()));
                         String data = result.success() ? result.output() : "工具执行失败：" + result.error();
                         List<String> skipped = expansion.skippedByCall().getOrDefault(invocation.callId(), List.of());
-                        if (!skipped.isEmpty()) {
-                            data += "\n（已达到本轮运行动态工具加载上限 " + maxDynamicTools + "，未加载："
-                                    + String.join("、", skipped) + "；请直接使用已加载工具或联网搜索完成当前任务）";
+                        String skippedNote = skipped.isEmpty() ? "" : "\n（已达到本轮运行动态工具加载上限 " + maxDynamicTools
+                                + "，未加载：" + String.join("、", skipped)
+                                + "；请直接使用已加载工具或联网搜索完成当前任务）";
+                        if (!skippedNote.isEmpty()) data += skippedNote;
+                        if (result.success()) {
+                            String compact = ToolMessageCompactor.compact(invocation.call().name(), result, seenToolHandles);
+                            if (!compact.equals(data)) compactByCallId.put(invocation.callId(), compact + skippedNote);
                         }
                         responses.add(new ToolResponseMessage.ToolResponse(invocation.callId(), invocation.call().name(),
                                 data));

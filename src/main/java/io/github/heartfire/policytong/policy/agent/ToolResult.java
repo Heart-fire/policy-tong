@@ -7,7 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 工具执行结果：output 返回给模型，documents 进入统一证据池，details 为结构化展示数据（不进入模型上下文）。 */
+/** 工具执行结果：output 为完整工具输出（最新一轮原样回放给模型），documents 进入统一证据池，details 为结构化展示数据并由 ToolMessageCompactor 生成历史轮次的压缩摘要。 */
 public record ToolResult(boolean success, String output, String error, List<Document> documents,
                          Map<String, Object> details) {
     public ToolResult {

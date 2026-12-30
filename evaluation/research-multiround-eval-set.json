@@ -1,0 +1,159 @@
+{
+  "name": "深度思考多轮查证专项评测集",
+  "description": "专门挑选会触发 ReAct 多轮工具调用的深度思考问题，用于验证工具结果压缩对多轮 prompt token 与回答质量的影响；与固定 44 题集（research 用例大多被 SourcePlan 提前完成、0 轮 ReAct）互补。",
+  "cases": [
+    {
+      "id": "mr-baby-subsidy",
+      "category": "标准",
+      "difficulty": "medium",
+      "mode": "research",
+      "question": "北京市育儿补贴标准是多少？",
+      "expectedKeywordGroups": [
+        [
+          "3600"
+        ],
+        [
+          "3周岁",
+          "3 周岁",
+          "三周岁"
+        ]
+      ],
+      "requireCitations": true,
+      "requireLogin": true
+    },
+    {
+      "id": "mr-elder-allowance",
+      "category": "标准",
+      "difficulty": "medium",
+      "mode": "research",
+      "question": "北京市高龄津贴的标准和发放年龄是多少？",
+      "expectedKeywordGroups": [
+        [
+          "80周岁",
+          "80 周岁"
+        ],
+        [
+          "100元",
+          "100 元"
+        ],
+        [
+          "500元",
+          "500 元"
+        ],
+        [
+          "800元",
+          "800 元"
+        ]
+      ],
+      "requireCitations": true,
+      "requireLogin": true
+    },
+    {
+      "id": "mr-flex-standard",
+      "category": "标准",
+      "difficulty": "medium",
+      "mode": "research",
+      "question": "北京市灵活就业社会保险补贴的补贴标准和补贴期限是多少？",
+      "expectedKeywordGroups": [
+        [
+          "843.47"
+        ],
+        [
+          "369.04"
+        ],
+        [
+          "42.17"
+        ],
+        [
+          "3年",
+          "3 年",
+          "三年"
+        ],
+        [
+          "2年",
+          "2 年",
+          "两年"
+        ]
+      ],
+      "requireCitations": true,
+      "requireLogin": true
+    },
+    {
+      "id": "mr-district-compare",
+      "category": "对比",
+      "difficulty": "hard",
+      "mode": "research",
+      "question": "海淀区灵活就业社会保险补贴和通州区灵活就业社会保险补贴标准有什么不同？",
+      "expectedKeywordGroups": [
+        [
+          "1/3",
+          "三分之一"
+        ],
+        [
+          "2/3",
+          "三分之二"
+        ],
+        [
+          "2年",
+          "2 年",
+          "两年"
+        ],
+        [
+          "3年",
+          "3 年",
+          "三年"
+        ],
+        [
+          "通州"
+        ]
+      ],
+      "requireCitations": true,
+      "requireLogin": true
+    },
+    {
+      "id": "mr-daxing-talent",
+      "category": "金额",
+      "difficulty": "medium",
+      "mode": "research",
+      "question": "北京市大兴区新兴产业人才奖励金额是多少？",
+      "expectedKeywordGroups": [
+        [
+          "废止"
+        ],
+        [
+          "200万",
+          "200 万"
+        ],
+        [
+          "50万",
+          "50 万"
+        ]
+      ],
+      "requireCitations": true,
+      "requireLogin": true
+    },
+    {
+      "id": "mr-maternity-leave",
+      "category": "期限",
+      "difficulty": "medium",
+      "mode": "research",
+      "question": "北京市产假天数是多少？",
+      "expectedKeywordGroups": [
+        [
+          "158"
+        ],
+        [
+          "98"
+        ],
+        [
+          "60"
+        ],
+        [
+          "15"
+        ]
+      ],
+      "requireCitations": true,
+      "requireLogin": true
+    }
+  ]
+}

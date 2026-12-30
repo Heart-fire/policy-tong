@@ -48,7 +48,8 @@ class ExternalToolResultSeparationTest {
         assertEquals(1, bundle.diagnostics().get("externalToolResultCount"));
 
         String context = bundle.context();
-        assertTrue(context.contains("[E1] 北京市政务服务场所管理办法"));
+        assertTrue(context.contains("【文件】北京市政务服务场所管理办法"));
+        assertTrue(context.contains("[E1]"));
         assertTrue(context.contains("【外部工具查询结果（非政策原文，不是检索证据）】"));
         assertTrue(context.contains("[外部工具 amap-maps/maps_weather]"));
         assertTrue(context.contains("不得给它们编造 [E#] 引用编号"));
