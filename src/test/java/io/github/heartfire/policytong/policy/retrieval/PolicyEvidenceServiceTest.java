@@ -175,4 +175,94 @@ class PolicyEvidenceServiceTest {
         var oldBefore = before.evidence().stream().filter(item -> item.text().contains("旧办法规定")).findFirst().orElseThrow();
         assertNotEquals("ABOLISHED", oldBefore.effectiveStatus(), "基准日早于废止通知生效日时不得标为已废止");
     }
+
+    @Test void sameFileChunksRenderTitleAndSourceOnceWhileKeepingEachCitation() {
+        Map<String, Object> meta = new java.util.HashMap<>();
+        meta.put("document_id", "doc-1");
+        meta.put("title", "海淀区鼓励登记失业人员灵活就业社会保险补贴办法");
+        meta.put("source_url", "https://www.beijing.gov.cn/a");
+        meta.put("validity_status", "VALID");
+        meta.put("implementation_date", "2026-01-01");
+        Document first = new Document("申请人应提交身份证原件及复印件。", meta);
+        Document second = new Document("申请材料还包括户口本和本人银行卡。", meta);
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(rewriter.doQueryRewrite(any())).thenReturn("办理需要哪些材料");
+        when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(first, second));
+        var bundle = new PolicyEvidenceService(store, rewriter, 5, 0.6).retrieve("办理需要哪些材料", DAY);
+
+        String context = bundle.context();
+        assertEquals(2, bundle.evidence().size());
+        assertEquals(1, count(context, "海淀区鼓励登记失业人员灵活就业社会保险补贴办法"), "同一文件标题只渲染一次");
+        assertEquals(1, count(context, "https://www.beijing.gov.cn/a"), "同一文件来源只渲染一次");
+        assertTrue(context.contains("[E1]"));
+        assertTrue(context.contains("[E2]"));
+        assertTrue(context.contains("申请人应提交身份证原件及复印件"));
+        assertTrue(context.contains("申请材料还包括户口本和本人银行卡"));
+        assertTrue(context.contains("时效标注（截至 2026-12-16）"));
+    }
+
+    @Test void differingMetadataWithinSameFileStaysOnEachChunk() {
+        Map<String, Object> firstMeta = new java.util.HashMap<>();
+        firstMeta.put("document_id", "doc-2");
+        firstMeta.put("title", "灵活就业补贴办事指南");
+        firstMeta.put("source_url", "https://www.beijing.gov.cn/b");
+        firstMeta.put("validity_status", "VALID");
+        firstMeta.put("region", "通州区");
+        firstMeta.put("implementation_date", "2026-01-01");
+        Map<String, Object> secondMeta = new java.util.HashMap<>(firstMeta);
+        secondMeta.put("region", "海淀区");
+        secondMeta.put("implementation_date", "2026-03-01");
+        Document first = new Document("通州区申请条件说明。", firstMeta);
+        Document second = new Document("海淀区申请条件说明。", secondMeta);
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(rewriter.doQueryRewrite(any())).thenReturn("办理需要哪些材料");
+        when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(first, second));
+        var bundle = new PolicyEvidenceService(store, rewriter, 5, 0.6).retrieve("办理需要哪些材料", DAY);
+
+        String context = bundle.context();
+        assertEquals(1, count(context, "灵活就业补贴办事指南"));
+        assertTrue(context.contains("[E1] 时效标注（截至 2026-12-16） 已施行（依据：实施日期 2026-01-01）；地区 通州区；实施日期 2026-01-01"),
+                "片段差异元数据必须逐段保留");
+        assertTrue(context.contains("[E2] 时效标注（截至 2026-12-16） 已施行（依据：实施日期 2026-03-01）；地区 海淀区；实施日期 2026-03-01"),
+                "片段差异元数据必须逐段保留");
+        assertEquals("通州区", bundle.evidence().get(0).region());
+        assertEquals("海淀区", bundle.evidence().get(1).region());
+    }
+
+    private static int count(String text, String needle) {
+        int count = 0;
+        for (int index = text.indexOf(needle); index >= 0; index = text.indexOf(needle, index + needle.length())) {
+            count++;
+        }
+        return count;
+    }
+
+    @Test void lowRelevanceHugeAttachmentIsNotExpandedInPromptButEvidenceStaysComplete() {
+        String hugeTable = "| 序号 | 职权编码 | 违法行为目录 | 法律依据 | 裁量基准 |\n".repeat(4000);
+        Document relevant = new Document("申请人需提交本人身份证、户口本、银行卡原件。", Map.of(
+                "title", "海淀区鼓励登记失业人员灵活就业社会保险补贴办法",
+                "location", "html > p:nth-child(16)", "validity_status", "VALID",
+                "source_url", "https://www.beijing.gov.cn/a"));
+        Document unrelatedAttachment = new Document(hugeTable, Map.of(
+                "title", "北京市人力资源和社会保障局关于修订印发《北京市人力资源社会保障行政处罚裁量基准表》的通知 附件：裁量基准表",
+                "location", "mineru:p1；table", "validity_status", "VALID",
+                "source_url", "https://www.beijing.gov.cn/b"));
+        String question = "海淀区灵活就业社保补贴，线下办理要带什么材料？";
+        VectorStore store = mock(VectorStore.class);
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(rewriter.doQueryRewrite(any())).thenReturn(question);
+        when(store.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(relevant, unrelatedAttachment));
+        var bundle = new PolicyEvidenceService(store, rewriter, 5, 0.6).retrieve(question, DAY);
+
+        assertEquals(2, bundle.evidence().size(), "证据池不因 prompt 相关度筛选而丢证据");
+        String context = bundle.context();
+        assertTrue(context.contains("申请人需提交本人身份证、户口本、银行卡原件"), "高相关证据应完整展开");
+        assertTrue(context.contains("相关度较低"), "低相关证据应显式标记未展开");
+        assertTrue(context.contains("裁量基准表"), "低相关证据仍保留编号/标题条目");
+        assertFalse(context.contains(hugeTable), "超长无关附件不应整段进入 prompt");
+        assertTrue(context.length() < hugeTable.length(), "prompt 上下文应显著缩短");
+        assertEquals(hugeTable, bundle.evidence().get(1).text(), "Evidence 原文必须保持完整");
+    }
 }

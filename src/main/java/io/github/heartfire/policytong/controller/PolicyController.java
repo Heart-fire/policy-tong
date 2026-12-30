@@ -14,6 +14,7 @@ import io.github.heartfire.policytong.policy.kb.KbException;
 import io.github.heartfire.policytong.policy.kb.KbScope;
 import io.github.heartfire.policytong.policy.kb.QaMetricsRepository;
 import io.github.heartfire.policytong.policy.model.ModelQuotaGuard;
+import io.github.heartfire.policytong.policy.observability.AgentTraceRecorder;
 import io.github.heartfire.policytong.policy.observability.RunMetricsRecorder;
 import io.github.heartfire.policytong.policy.runtime.SseRunCoordinator;
 import io.github.heartfire.policytong.security.guard.InputGuard;
@@ -72,6 +73,7 @@ public class PolicyController {
     private final PublicAiRateLimiter rateLimiter;
     private final RunMetricsRecorder runMetrics;
     private final ModelQuotaGuard modelQuotaGuard;
+    private final AgentTraceRecorder traceRecorder;
     private final GuestChatMemory guestMemory = new GuestChatMemory();
     private final GuestChatMemory guestQuickAnswerMemory = new GuestChatMemory();
 
@@ -80,6 +82,20 @@ public class PolicyController {
                             PolicyChatService chatService,
                             @Qualifier("inputGuard") ObjectProvider<InputGuard> guard) {
         this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, null, null, null, null, null, null);
+    }
+
+    public PolicyController(PolicyApp policyApp, SseRunCoordinator runs,
+                            ChatModelRegistry modelRegistry, WritingTypeCatalog writingTypeCatalog,
+                            PolicyChatService chatService,
+                            @Qualifier("inputGuard") ObjectProvider<InputGuard> guard,
+                            KbAccessService kbAccess, QaMetricsRepository metricsRepository,
+                            AgentStepRepository stepRepository,
+                            PublicAiRateLimiter rateLimiter,
+                            RunMetricsRecorder runMetrics,
+                            ModelQuotaGuard modelQuotaGuard) {
+        this(policyApp, runs, modelRegistry, writingTypeCatalog, chatService, guard, kbAccess,
+                metricsRepository, stepRepository, rateLimiter, runMetrics, modelQuotaGuard,
+                AgentTraceRecorder.disabled());
     }
 
     @Autowired
@@ -91,7 +107,8 @@ public class PolicyController {
                             AgentStepRepository stepRepository,
                             PublicAiRateLimiter rateLimiter,
                             RunMetricsRecorder runMetrics,
-                            ModelQuotaGuard modelQuotaGuard) {
+                            ModelQuotaGuard modelQuotaGuard,
+                            AgentTraceRecorder traceRecorder) {
         this.policyApp = policyApp; this.runs = runs;
         this.modelRegistry = modelRegistry; this.writingTypeCatalog = writingTypeCatalog;
         this.chatService = chatService; this.guard = guard.getIfAvailable();
@@ -101,6 +118,7 @@ public class PolicyController {
         this.rateLimiter = rateLimiter;
         this.runMetrics = runMetrics;
         this.modelQuotaGuard = modelQuotaGuard;
+        this.traceRecorder = traceRecorder == null ? AgentTraceRecorder.disabled() : traceRecorder;
     }
 
     @GetMapping("/models")
@@ -198,6 +216,10 @@ public class PolicyController {
             var answer = new StringBuilder();
             var sourcesRef = new AtomicReference<List<Object>>(List.of());
             var timings = new RunTimings();
+            var trace = traceRecorder.start(context.runId(), mode, selected.id(), rawChatId,
+                    traceUser(request, userId), message);
+            String traceStatus = "FAILED";
+            Throwable traceError = null;
             context.attribute("stage", "quick".equals(mode) || "qa".equals(mode) ? "rewrite" : "research");
             try {
                 Flux<PolicyApp.StreamEvent> stream = Flux.defer(() -> producer.apply(memory));
@@ -209,9 +231,11 @@ public class PolicyController {
                     long now = System.nanoTime();
                     if ("sources".equals(event.event()) && event.data() instanceof List<?> list) {
                         sourcesRef.set((List<Object>) list);
+                        trace.onSources(list.size());
                         timings.markSources(now, startedAtNanos);
                         if (!"qa".equals(mode)) context.attribute("stage", "generation");
                     } else if ("step".equals(event.event()) && event.data() instanceof Map<?, ?> step) {
+                        trace.onStep(step);
                         if (stepRepository != null) {
                             @SuppressWarnings("unchecked") Map<String, Object> stepMap = (Map<String, Object>) step;
                             stepRepository.upsert(context.runId(), rawChatId, userId, mode, stepMap);
@@ -235,6 +259,14 @@ public class PolicyController {
                         diagnostics.put("remainingBudgetMs", context.remainingMillis());
                     }
                 }).doFinally(signal -> context.attribute("outputChars", String.valueOf(outputChars.get()))).blockLast();
+                context.checkActive();
+                context.attribute("stage", "persistence");
+                emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
+                        startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
+                        timings, null);
+                persistTurn(context, userId, rawChatId, mode, message, answer, sourcesRef, quickAnswer, kbScope, startedAtNanos);
+                traceStatus = "COMPLETED";
+                return "COMPLETED";
             } catch (PolicyApp.GenerationTimeoutException e) {
                 // 模型生成超时：已有正文时保留并标记未完成，不自动重跑；尚未产出正文时由上层重试或标记 TIMED_OUT。
                 context.failureReason(e.reason());
@@ -249,16 +281,25 @@ public class PolicyController {
                 } catch (RuntimeException persistError) {
                     log.warn("超时回答持久化失败 traceId={} mode={}：{}", context.runId(), mode, persistError.getClass().getSimpleName());
                 }
-                return outputChars.get() > 0 ? "INCOMPLETE" : "TIMED_OUT";
+                traceStatus = outputChars.get() > 0 ? "INCOMPLETE" : "TIMED_OUT";
+                traceError = e;
+                return traceStatus;
+            } catch (RuntimeException | Error traceFailure) {
+                traceError = traceFailure;
+                throw traceFailure;
+            } finally {
+                trace.recordUsage(diagnosticsRef == null ? null : diagnosticsRef.get());
+                trace.finish(answer.toString(), sourcesRef.get().size(), traceStatus, traceError);
             }
-            context.checkActive();
-            context.attribute("stage", "persistence");
-            emitAndPersistMetrics(context, userId, rawChatId, mode, selected.id(), kbScope, diagnosticsRef,
-                    startedAtNanos, message.length(), answer.length(), sourcesRef.get().size(), answer.toString(),
-                    timings, null);
-            persistTurn(context, userId, rawChatId, mode, message, answer, sourcesRef, quickAnswer, kbScope, startedAtNanos);
-            return "COMPLETED";
         });
+    }
+
+    private static String traceUser(HttpServletRequest request, UUID userId) {
+        var principal = request == null ? null : request.getUserPrincipal();
+        if (principal != null && principal.getName() != null && !principal.getName().isBlank()) {
+            return principal.getName();
+        }
+        return userId == null ? "guest" : userId.toString();
     }
 
     /** 保存用户问题与助手回答（含超时保留的半截内容），并把回答路径步骤关联到消息。 */

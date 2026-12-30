@@ -366,7 +366,7 @@ public final class PolicyChatRepository {
             statement.setObject(1, userId);
             statement.setString(2, conversationId);
             statement.setArray(3, connection.createArrayOf("uuid", kbIds.stream().sorted().toArray(UUID[]::new)));
-            statement.setInt(4, QuickAnswerHistory.MAX_ROUNDS);
+            statement.setInt(4, QuickAnswerHistory.HISTORY_LOAD_ROUNDS);
             List<ChatMessageRow> rows = new ArrayList<>();
             try (var rs = statement.executeQuery()) {
                 while (rs.next()) {

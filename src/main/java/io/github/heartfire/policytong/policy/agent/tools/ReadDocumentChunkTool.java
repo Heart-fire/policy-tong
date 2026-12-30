@@ -31,7 +31,8 @@ public class ReadDocumentChunkTool implements AgentTool {
 
     @Override
     public String description() {
-        return "读取授权知识库内已发布政策文档的指定原文片段或相邻条款。"
+        return "读取授权知识库内已发布政策文档的指定原文片段或相邻条款，返回片段ID、标题、位置与内容摘要；"
+                + "完整正文进入证据池供最终回答引用。"
                 + "可传 chunkId（优先）、documentId + location（如“第五条”）或仅 documentId；"
                 + "includeNeighbors=true 时返回前后相邻片段，用于核对跨段条件。只读操作。";
     }
@@ -75,7 +76,7 @@ public class ReadDocumentChunkTool implements AgentTool {
                     .append(title).append("》 位置：")
                     .append(itemLocation).append(" | 地区：")
                     .append(metadata.getOrDefault("region", "未标注")).append("\n  ")
-                    .append(SearchKnowledgeTool.abbreviate(document.getText(), 1500)).append("\n");
+                    .append(document.getText() == null ? "" : document.getText()).append("\n");
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("chunkId", document.getId());
             item.put("documentId", metadata.getOrDefault("document_id", ""));

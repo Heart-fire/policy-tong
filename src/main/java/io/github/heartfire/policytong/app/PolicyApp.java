@@ -13,7 +13,6 @@ import io.github.heartfire.policytong.policy.skill.SkillMode;
 import io.github.heartfire.policytong.policy.skill.SkillRegistry;
 import io.github.heartfire.policytong.prompt.PromptRegistry;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
@@ -229,14 +228,16 @@ public class PolicyApp {
                     : PromptRegistry.render("dynamic/writing-type", java.util.Map.of("writingType", writingType)) + "\n";
             String system = writingSystem + "\n" + PromptRegistry.render("dynamic/writing",
                     java.util.Map.of("writingTypeLine", typeLine, "asOf", today()));
-            ChatClient client = client(model, memory, system);
-            var spec = client.prompt()
-                    .system(system)
-                    .user(question)
-                    .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId));
-            if (options != null) spec = spec.options(options);
-            return Flux.just(new StreamEvent("sources", List.of()))
-                    .concatWith(spec.stream().content().map(chunk -> new StreamEvent(null, chunk)));
+            var compressed = contextCompressor.compress(conversationId, question, memory.get(conversationId));
+            var messages = new ArrayList<Message>();
+            messages.add(new SystemMessage(withMemoryBoundary(system)));
+            messages.addAll(compressed.history());
+            messages.add(new UserMessage(question));
+            var prompt = new Prompt(messages, options);
+            Flux<StreamEvent> output = Flux.just(new StreamEvent("sources", List.of()))
+                    .concatWith(ChatClient.create(model).prompt(prompt).stream().content()
+                            .map(chunk -> new StreamEvent(null, chunk)));
+            return rememberTurn(output, memory, conversationId, question);
         });
     }
 
@@ -333,6 +334,9 @@ public class PolicyApp {
         diagnostics.put("historyOlderRounds", compressed.olderRounds());
         diagnostics.put("historySummaryStatus", compressed.status());
         diagnostics.put("historySummaryChars", compressed.summary() == null ? 0 : compressed.summary().length());
+        diagnostics.put("historySummaryDegraded", compressed.degraded());
+        diagnostics.put("historySummaryCoveredRounds", compressed.coveredRounds());
+        diagnostics.put("historySummaryNewRounds", compressed.newRounds());
     }
 
     private Flux<StreamEvent> answerWithEvidence(String question, ChatModel model, ChatOptions options, String promptId,
@@ -392,6 +396,7 @@ public class PolicyApp {
                         "unknownLabel", io.github.heartfire.policytong.policy.retrieval.PolicyEffectiveness.Status.UNKNOWN.label())),
                 "answerFormatRule", PromptRegistry.text("rules/answer-format"),
                 "evidence", bundle.context()));
+        system = withMemoryBoundary(system);
         SkillMode skillMode = research ? SkillMode.RESEARCH : SkillMode.QA;
         List<Skill> matchedSkills = skillRegistry.match(SkillMatchContext.of(skillMode, rewrite.scope(), rewrite.query(), rewrite.intents()));
         String skillGuidance = skillRegistry.guidance(matchedSkills);
@@ -409,8 +414,52 @@ public class PolicyApp {
         messages.add(new UserMessage(current));
         var spec = ChatClient.create(model).prompt(new Prompt(messages, options));
         Flux<StreamEvent> output = research ? stepEvents.concatWith(sourceEvent) : sourceEvent.concatWith(stepEvents);
-        Supplier<Flux<String>> contentFactory = () -> spec.stream().content();
+        Supplier<Flux<String>> contentFactory = () -> {
+            long[] maxUsage = new long[3];
+            var usedRecorded = new AtomicBoolean();
+            Runnable recordUsage = () -> {
+                if (usedRecorded.compareAndSet(false, true)) mergeUsage(diagnostics, "generation", maxUsage);
+            };
+            return spec.stream().chatResponse()
+                    .doOnNext(response -> captureUsage(response, maxUsage))
+                    .map(response -> {
+                        String text = response != null && response.getResult() != null
+                                && response.getResult().getOutput() != null
+                                ? response.getResult().getOutput().getText() : null;
+                        return text == null ? "" : text;
+                    })
+                    .doOnComplete(recordUsage)
+                    .doOnError(error -> recordUsage.run())
+                    .doOnCancel(recordUsage);
+        };
         return output.concatWith(streamGenerated(contentFactory, bundle.evidence(), diagnostics));
+    }
+
+    /** 捕获流式响应中的真实 token 用量（同一次流内取最大值，避免每个 chunk 重复累加）。 */
+    private static void captureUsage(org.springframework.ai.chat.model.ChatResponse response, long[] max) {
+        if (response == null || response.getMetadata() == null) return;
+        var usage = response.getMetadata().getUsage();
+        if (usage == null) return;
+        long prompt = usage.getPromptTokens() == null ? 0L : usage.getPromptTokens();
+        long completion = usage.getCompletionTokens() == null ? 0L : usage.getCompletionTokens();
+        long total = usage.getTotalTokens() == null ? prompt + completion : usage.getTotalTokens();
+        if (prompt > max[0]) max[0] = prompt;
+        if (completion > max[1]) max[1] = completion;
+        if (total > max[2]) max[2] = total;
+    }
+
+    private static void mergeUsage(Map<String, Object> diagnostics, String prefix, long[] max) {
+        if (diagnostics == null || (max[0] <= 0 && max[1] <= 0 && max[2] <= 0)) return;
+        mergeLong(diagnostics, prefix + "PromptTokens", max[0]);
+        mergeLong(diagnostics, prefix + "CompletionTokens", max[1]);
+        mergeLong(diagnostics, prefix + "TotalTokens", max[2] > 0 ? max[2] : max[0] + max[1]);
+    }
+
+    private static void mergeLong(Map<String, Object> diagnostics, String key, long delta) {
+        if (delta <= 0) return;
+        Object previous = diagnostics.get(key);
+        long base = previous instanceof Number number ? number.longValue() : 0L;
+        diagnostics.put(key, base + delta);
     }
 
     /** 最终生成流：首块与流空闲超时保护；尚未向用户输出正文时在剩余预算内复用同一份证据重试一次。 */
@@ -518,7 +567,7 @@ public class PolicyApp {
     /** 寒暄与确认类消息：不做证据检索，结合近期对话由模型自然回应。 */
     private static Flux<StreamEvent> smallTalkAnswer(String question, ChatModel model, ChatOptions options, List<Message> history) {
         var messages = new ArrayList<Message>();
-        messages.add(new SystemMessage(PromptRegistry.text(SMALL_TALK_PROMPT)));
+        messages.add(new SystemMessage(withMemoryBoundary(PromptRegistry.text(SMALL_TALK_PROMPT))));
         messages.addAll(history);
         messages.add(new UserMessage(question));
         var spec = ChatClient.create(model).prompt(new Prompt(messages, options));
@@ -567,11 +616,9 @@ public class PolicyApp {
         return -1;
     }
 
-    private static ChatClient client(ChatModel model, ChatMemory memory, String system) {
-        return ChatClient.builder(model)
-                .defaultSystem(system)
-                .defaultAdvisors(MessageChatMemoryAdvisor.builder(memory).build())
-                .build();
+    /** 所有面向用户的回答模式统一追加对话记忆边界规则，禁止暴露摘要/压缩等内部机制。 */
+    private static String withMemoryBoundary(String system) {
+        return system + "\n\n" + PromptRegistry.text("rules/history-memory");
     }
 
     private static LocalDate todayDate() {

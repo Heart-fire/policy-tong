@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -16,6 +17,7 @@ import reactor.core.publisher.Flux;
 import java.time.LocalDate;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -371,5 +373,168 @@ class PolicyAgentEngineTest {
         assertTrue(finished.await(2, TimeUnit.SECONDS));
         assertTrue(completed.get());
         assertFalse(interrupted.get());
+    }
+
+    private static AgentTool digestTool(String name, AtomicInteger calls, String chunkPrefix) {
+        return new AgentTool() {
+            @Override public String name() { return name; }
+            @Override public String description() { return "返回结构化摘要的工具"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}"; }
+            @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) {
+                int seq = calls.incrementAndGet();
+                String query = args.path("query").asText();
+                String full = "完整原文-" + query + "：" + "政策正文内容".repeat(800);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("chunkId", chunkPrefix + "-" + seq);
+                item.put("documentId", "doc-" + chunkPrefix);
+                item.put("title", "测试政策文件");
+                item.put("location", "第" + seq + "条");
+                item.put("region", "海淀区");
+                item.put("validityStatus", "VALID");
+                item.put("snippet", "摘要：" + query + " 需提交身份证。");
+                Map<String, Object> details = new LinkedHashMap<>();
+                details.put("kind", "search_knowledge");
+                details.put("query", query);
+                details.put("count", 1);
+                details.put("items", List.of(item));
+                return ToolResult.ok(full, List.of(Document.builder().id(chunkPrefix + "-" + seq).text(full)
+                        .metadata(Map.of("title", "测试政策文件")).build()), details);
+            }
+        };
+    }
+
+    private static List<ToolResponseMessage> toolMessages(Prompt prompt) {
+        return prompt.getInstructions().stream().filter(m -> m instanceof ToolResponseMessage)
+                .map(m -> (ToolResponseMessage) m).toList();
+    }
+
+    @Test void toolResultsReplayAsDigestWithHandlesWhileEvidencePoolKeepsFullText() {
+        var calls = new AtomicInteger();
+        var tool = digestTool("search_knowledge", calls, "chunk");
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q1\"}"),
+                ScriptedModel.toolCall("c2", "search_knowledge", "{\"query\":\"q2\"}"),
+                "结束");
+        var events = new PolicyAgentEngine(AgentConfig.defaults())
+                .run("系统", "问题", List.of(), model, null, new ToolRegistry(List.of(tool)), CONTEXT)
+                .collectList().block();
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertEquals(2, finished.documents().size());
+
+        List<ToolResponseMessage> round1 = toolMessages(model.prompts.get(1));
+        assertEquals(1, round1.size());
+        String firstReply = round1.getFirst().getResponses().getFirst().responseData();
+        assertTrue(firstReply.contains("chunkId=chunk-1"), "工具结果回放为带句柄的摘要");
+        assertTrue(firstReply.contains("需提交身份证"));
+        assertFalse(firstReply.contains("政策正文内容政策正文内容"), "完整正文不在多轮上下文中重复发送");
+        assertEquals("c1", round1.getFirst().getResponses().getFirst().id(), "工具响应保持与调用 id 一一配对");
+
+        List<ToolResponseMessage> round2 = toolMessages(model.prompts.get(2));
+        assertEquals(2, round2.size());
+        String latest = round2.get(1).getResponses().getFirst().responseData();
+        assertTrue(latest.contains("chunkId=chunk-2"));
+        assertFalse(latest.contains("政策正文内容政策正文内容"));
+        assertTrue(finished.documents().getFirst().getText().contains("完整原文-q1"),
+                "证据池保留完整原文，不受消息压缩影响");
+        var ends = events.stream().filter(e -> e instanceof PolicyAgentEngine.ToolEnd)
+                .map(e -> (PolicyAgentEngine.ToolEnd) e).toList();
+        assertTrue(ends.stream().allMatch(PolicyAgentEngine.ToolEnd::success));
+    }
+
+    @Test void sourcePlanFirstRoundUsesDigestInUserMessageInsteadOfJson() {
+        var webCalls = new AtomicInteger();
+        String page = "完整网页正文-首轮：" + "网页内容".repeat(1000);
+        AgentTool webSearch = new AgentTool() {
+            @Override public String name() { return "web_search"; }
+            @Override public String description() { return "联网搜索"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\"}"; }
+            @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) {
+                webCalls.incrementAndGet();
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("index", 1);
+                row.put("title", "官方办事指南");
+                row.put("url", "https://www.beijing.gov.cn/a.html");
+                row.put("site", "首都之窗");
+                row.put("publishedAt", "2026-01-05");
+                row.put("summary", "首轮摘要：需提交身份证。");
+                Map<String, Object> details = new LinkedHashMap<>();
+                details.put("kind", "web_search");
+                details.put("query", "q1");
+                details.put("count", 1);
+                details.put("items", List.of(row));
+                return ToolResult.ok(page, List.of(Document.builder().id("web-1").text(page)
+                        .metadata(Map.of("title", "官方办事指南")).build()), details);
+            }
+        };
+        var kbCalls = new AtomicInteger();
+        AgentTool knowledge = digestTool("search_knowledge", kbCalls, "kb");
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q2\"}"),
+                "结束");
+        var sourcePlan = new PolicyAgentEngine.SourcePlan("web_search", "q1", "q1", docs -> false);
+        var events = new PolicyAgentEngine(AgentConfig.defaults())
+                .run("系统", "问题", List.of(), model, null, new ToolRegistry(List.of(webSearch, knowledge)),
+                        CONTEXT, null, sourcePlan).collectList().block();
+        assertNotNull(events);
+        assertEquals(1, webCalls.get());
+        assertEquals(1, kbCalls.get());
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertTrue(finished.documents().stream().anyMatch(doc -> page.equals(doc.getText())),
+                "首轮抓取的完整正文保留在证据池");
+
+        var firstPrompt = model.prompts.get(0).getInstructions();
+        String firstUserText = firstPrompt.stream().filter(m -> m instanceof UserMessage)
+                .map(m -> ((UserMessage) m).getText()).findFirst().orElse("");
+        assertTrue(firstUserText.contains("https://www.beijing.gov.cn/a.html"));
+        assertTrue(firstUserText.contains("首轮摘要"));
+        assertFalse(firstUserText.contains("网页内容网页内容网页内容"),
+                "服务端首轮查证结果以句柄+摘要进入模型上下文");
+        assertTrue(firstPrompt.stream().noneMatch(m -> m instanceof AssistantMessage assistant
+                        && assistant.getToolCalls() != null && !assistant.getToolCalls().isEmpty()),
+                "不注入没有 reasoning_content 的伪造 assistant tool_calls 消息");
+
+        List<ToolResponseMessage> nextTools = toolMessages(model.prompts.get(1));
+        assertEquals(1, nextTools.size());
+        String reply = nextTools.getFirst().getResponses().getFirst().responseData();
+        assertTrue(reply.contains("chunkId=kb-1"), "模型工具结果也以句柄+摘要回放");
+        assertFalse(reply.contains("政策正文内容政策正文内容"));
+    }
+
+    @Test void toolOutputsAreCompactedOnlyInPromptCopyWithExplicitMarker() {
+        String big = "工具正文".repeat(1_500);
+        AgentTool largeTool = new AgentTool() {
+            @Override public String name() { return "search_knowledge"; }
+            @Override public String description() { return "大输出工具"; }
+            @Override public String inputSchema() { return "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}"; }
+            @Override public ToolResult execute(ToolContext context, com.fasterxml.jackson.databind.JsonNode args) {
+                String query = args.path("query").asText();
+                return ToolResult.ok("结果 " + query + "：" + big,
+                        List.of(new Document("doc-" + query, "证据 " + query, Map.of("title", "测试政策"))),
+                        Map.of("kind", "search_knowledge"));
+            }
+        };
+        var model = new ScriptedModel(
+                ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"old\"}"),
+                ScriptedModel.toolCall("c2", "search_knowledge", "{\"query\":\"new\"}"), "结束");
+        var config = new AgentConfig(4, 10_000, 10_000, 1_200, 2, 0, 4, 5_000, 2);
+        var events = new PolicyAgentEngine(config)
+                .run("系统", "问题", List.of(), model, null, new ToolRegistry(List.of(largeTool)), CONTEXT)
+                .collectList().block();
+        assertNotNull(events);
+        var finished = (PolicyAgentEngine.Finished) events.getLast();
+        assertEquals(2, finished.documents().size(), "裁剪只影响发给模型的副本，不影响证据池文档");
+        assertEquals(2, finished.stats().toolCalls());
+        var toolMessages = model.prompts.get(2).getInstructions().stream()
+                .filter(m -> m instanceof ToolResponseMessage).map(m -> (ToolResponseMessage) m).toList();
+        assertEquals(2, toolMessages.size());
+        String first = toolMessages.get(0).getResponses().getFirst().responseData();
+        String second = toolMessages.get(1).getResponses().getFirst().responseData();
+        assertTrue(first.contains("工具结果已压缩"), "超出预算的旧结果应变为显式压缩标记");
+        assertFalse(first.contains(big), "旧结果不应完整进入模型上下文");
+        assertTrue(second.contains("工具结果预览已省略"), "最新结果应优先获得预算并保留头尾预览");
+        assertTrue(second.length() < big.length());
+        var ends = events.stream().filter(e -> e instanceof PolicyAgentEngine.ToolEnd)
+                .map(e -> (PolicyAgentEngine.ToolEnd) e).toList();
+        assertTrue(ends.stream().allMatch(PolicyAgentEngine.ToolEnd::success));
     }
 }

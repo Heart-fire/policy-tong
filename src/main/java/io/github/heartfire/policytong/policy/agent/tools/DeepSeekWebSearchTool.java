@@ -46,7 +46,7 @@ public class DeepSeekWebSearchTool implements AgentTool {
 
     @Override
     public String description() {
-        return "使用 DeepSeek 搜索引擎检索公开网页，返回标题、URL、站点、发布时间、权威性、摘要与正文摘录。"
+        return "使用 DeepSeek 搜索引擎检索公开网页，返回标题、URL、站点、发布时间、权威性与摘要；完整结果进入证据池。"
                 + "当用户明确要求查询最新/外部信息，或知识库证据不足时使用；结果可能来自非官方站点，"
                 + "必须视为待核对线索，不可直接代替政策库条款。需要阅读全文时对结果 URL 调用 web_fetch。";
     }
