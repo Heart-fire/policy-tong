@@ -272,6 +272,13 @@ public final class AgentTraceRecorder {
             generationPromptTokens = number(diagnostics.get("generationPromptTokens"));
             generationCompletionTokens = number(diagnostics.get("generationCompletionTokens"));
             generationTotalTokens = number(diagnostics.get("generationTotalTokens"));
+            if (generation != null && diagnostics.get("generationModel") instanceof String actual && !actual.isBlank()) {
+                generation.setAttribute("langfuse.observation.model.name", actual);
+                generation.setAttribute("gen_ai.request.model", actual);
+            }
+            if (diagnostics.get("webSearchStatus") instanceof String webStatus) {
+                root.setAttribute("langfuse.observation.metadata.webSearchStatus", webStatus);
+            }
             Object rawCalls = diagnostics.get("llmCallUsages");
             if (rawCalls instanceof List<?> list) {
                 java.util.ArrayList<Map<String, Object>> parsed = new java.util.ArrayList<>();
@@ -318,13 +325,14 @@ public final class AgentTraceRecorder {
                         if (start <= 0) start = startEpochNanos;
                         long end = Math.min(endNanos, start + Math.max(0L, durationMs) * 1_000_000L);
                         long index = number(call.get("index"));
+                        String actual = call.get("model") instanceof String id && !id.isBlank() ? id : model;
                         Span callSpan = tracer.spanBuilder("agent-llm-round-" + (index > 0 ? index : 1))
                                 .setParent(rootContext)
                                 .setSpanKind(SpanKind.CLIENT)
                                 .setStartTimestamp(start, TimeUnit.NANOSECONDS)
                                 .setAttribute("langfuse.observation.type", "generation")
-                                .setAttribute("langfuse.observation.model.name", model)
-                                .setAttribute("gen_ai.request.model", model)
+                                .setAttribute("langfuse.observation.model.name", actual)
+                                .setAttribute("gen_ai.request.model", actual)
                                 .setAttribute("gen_ai.operation.name", "chat")
                                 .setAttribute("langfuse.observation.metadata.stage", "research-agent")
                                 .setAttribute("langfuse.observation.metadata.callIndex", index > 0 ? index : 1)

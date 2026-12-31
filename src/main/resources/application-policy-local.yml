@@ -4,7 +4,7 @@ spring:
   datasource:
     url: jdbc:postgresql://127.0.0.1:${POLICY_INGEST_DB_PORT:55432}/policy_agent_local
     username: policy_dev
-    password: ${POLICY_INGEST_DB_PASSWORD:policy_local_dev}
+    password: ${POLICY_INGEST_DB_PASSWORD:${POSTGRES_PASSWORD:}}
   data:
     redis:
       host: 127.0.0.1

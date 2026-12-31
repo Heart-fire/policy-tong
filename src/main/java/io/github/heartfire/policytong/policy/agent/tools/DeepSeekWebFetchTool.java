@@ -60,6 +60,7 @@ public class DeepSeekWebFetchTool implements AgentTool {
         try {
             DeepSeekWebClient.FetchPage page = client.fetch(raw);
             String content = page.content() == null ? "" : page.content();
+            if (content.isBlank()) return ToolResult.ok("网页未返回可引用正文。", List.of());
             boolean truncated = content.length() > MAX_CONTENT_CHARS;
             String shown = truncated ? content.substring(0, MAX_CONTENT_CHARS) : content;
             String title = page.title() == null || page.title().isBlank() ? raw : page.title();
@@ -74,6 +75,7 @@ public class DeepSeekWebFetchTool implements AgentTool {
             metadata.put("published_at", "");
             metadata.put("category", "web");
             metadata.put("source_kind", "WEB");
+            metadata.put("web_body", true);
             metadata.put("fetched_at", Instant.now().toString());
             String id = UUID.nameUUIDFromBytes(("web_fetch:" + raw).getBytes(StandardCharsets.UTF_8)).toString();
             Document document = Document.builder().id(id).text(shown).metadata(metadata).build();
@@ -92,6 +94,13 @@ public class DeepSeekWebFetchTool implements AgentTool {
         } catch (RuntimeException e) {
             return ToolResult.fail(e.getMessage() == null ? "网页抓取失败" : e.getMessage());
         }
+    }
+
+    public static boolean officialUrl(String value) {
+        if (validateUrl(value) != null) return false;
+        URI uri = URI.create(value);
+        String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+        return uri.getPort() == -1 && (host.equals("gov.cn") || host.endsWith(".gov.cn"));
     }
 
     static String validateUrl(String value) {

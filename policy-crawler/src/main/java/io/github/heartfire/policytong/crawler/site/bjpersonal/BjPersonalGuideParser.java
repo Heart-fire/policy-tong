@@ -35,7 +35,9 @@ public final class BjPersonalGuideParser {
         }
         if (title.isEmpty()) title = fallbackTitle == null ? "" : fallbackTitle;
         String executor = firstText(doc, ".ddeptName");
+        String promiseNote = promiseDescription(doc);
 
+        List<String[]> summary = summaryPairs(doc);
         List<String[]> basic = basicPairs(doc);
         if (!executor.isEmpty() && basic.stream().noneMatch(p -> "实施机构".equals(p[0]) && !p[1].isBlank())) {
             basic.add(0, new String[]{"实施机构", executor});
@@ -71,7 +73,16 @@ public final class BjPersonalGuideParser {
         Md md = new Md();
         md.line("# " + title).line("");
         md.section("基本信息");
-        if (basic.isEmpty()) md.line("无");
+        boolean hasSummary = false;
+        for (String[] pair : summary) {
+            hasSummary = true;
+            md.line("- " + pair[0] + "：" + pair[1]);
+        }
+        if (!promiseNote.isBlank()) {
+            hasSummary = true;
+            md.line("- 承诺办结时限说明：" + promiseNote);
+        }
+        if (!hasSummary && basic.isEmpty()) md.line("无");
         for (String[] pair : basic) { md.line("- " + pair[0] + "：" + pair[1]); }
 
         md.section("受理条件");
@@ -186,11 +197,12 @@ public final class BjPersonalGuideParser {
             }
         }
         return new BjPersonalModels.ParsedGuide(title, executor.isEmpty() ? null : executor,
-                md.build(), renderNormalizedHtml(title, basic, materials, process, results, laws, fees, questions, addrs,
-                        attachmentRefs, md), List.copyOf(attachmentRefs), metadata);
+                md.build(), renderNormalizedHtml(title, summary, promiseNote, basic, materials, process, results, laws,
+                        fees, questions, addrs, attachmentRefs, md), List.copyOf(attachmentRefs), metadata);
     }
 
-    private static String renderNormalizedHtml(String title, List<String[]> basic, JsonNode materials, JsonNode process,
+    private static String renderNormalizedHtml(String title, List<String[]> summary, String promiseNote,
+                                               List<String[]> basic, JsonNode materials, JsonNode process,
                                                JsonNode results, JsonNode laws, JsonNode fees, JsonNode questions,
                                                JsonNode addrs, List<BjPersonalModels.AttachmentRef> attachments,
                                                Md md) {
@@ -199,9 +211,14 @@ public final class BjPersonalGuideParser {
         StringBuilder b = new StringBuilder();
         b.append("<article><h1>").append(esc(title)).append("</h1>");
         b.append("<h2>基本信息</h2>");
-        if (!basic.isEmpty()) {
+        List<String[]> basicRows = new ArrayList<>(summary);
+        if (promiseNote != null && !promiseNote.isBlank()) {
+            basicRows.add(new String[]{"承诺办结时限说明", promiseNote});
+        }
+        basicRows.addAll(basic);
+        if (!basicRows.isEmpty()) {
             b.append("<table>");
-            for (String[] p : basic) {
+            for (String[] p : basicRows) {
                 b.append("<tr><th>").append(esc(p[0])).append("</th><td>").append(esc(p[1])).append("</td></tr>");
             }
             b.append("</table>");
@@ -322,23 +339,57 @@ public final class BjPersonalGuideParser {
         return limit + (unit.isEmpty() ? "" : " " + unit);
     }
 
+    private static List<String[]> summaryPairs(Document doc) {
+        List<String[]> pairs = new ArrayList<>();
+        for (Element li : doc.select(".evaluateUl li")) {
+            Element valueEl = li.selectFirst(".evaluateCon");
+            Element nameEl = li.selectFirst(".orName");
+            if (valueEl == null || nameEl == null) continue;
+            String name = cleanText(nameEl.text());
+            String value = cleanText(valueEl.text());
+            if (!name.isEmpty() && !value.isEmpty()) pairs.add(new String[]{name, value});
+        }
+        return pairs;
+    }
+
+    /** 顶部「办件承诺办结时限说明」：只取说明文本，不带【查看详情】与好差评区块。 */
+    private static String promiseDescription(Document doc) {
+        Element el = doc.selectFirst(".Promise-title .Promise-text");
+        if (el == null) return "";
+        String text = cleanText(el.text());
+        for (String prefix : List.of("办件承诺办结时限说明：", "办件承诺办结时限说明:")) {
+            if (text.startsWith(prefix)) {
+                text = text.substring(prefix.length()).trim();
+                break;
+            }
+        }
+        return text;
+    }
+
+    /** 去掉前端折叠按钮文案，避免混入正文。 */
+    private static String cleanText(String text) {
+        if (text == null) return "";
+        String cleaned = text.replace("【展开】", "").replace("【收起】", "");
+        cleaned = cleaned.replaceAll("(?:\\s*查看详情)+\\s*$", "");
+        return cleaned.trim();
+    }
+
     private static List<String[]> basicPairs(Document doc) {
         List<String[]> pairs = new ArrayList<>();
         Element basic = doc.selectFirst("div.basic-main");
         if (basic == null) return pairs;
-        String lastExecutor = "";
         for (Element tr : basic.select("tr")) {
             List<Element> cells = new ArrayList<>();
             for (Element td : tr.children()) if ("td".equals(td.tagName())) cells.add(td);
             if (cells.isEmpty()) continue;
             if (cells.size() == 1) continue;
             for (int i = 0; i + 1 < cells.size(); i += 2) {
-                String name = cells.get(i).text().trim();
-                String value = cells.get(i + 1).text().trim();
+                String name = cleanText(cells.get(i).text());
+                String value = cleanText(cells.get(i + 1).text());
                 if (name.isEmpty()) continue;
                 if (name.equals("受理条件") || name.equals("办理时间和地点") || name.equals("咨询方式")) {
                     // 这三项通常占整行（跨列），按整行文本处理
-                    String full = tr.text().trim();
+                    String full = cleanText(tr.text());
                     int pos = full.indexOf(name);
                     value = pos >= 0 ? full.substring(pos + name.length()).trim() : value;
                     if (!value.isBlank()) pairs.add(new String[]{name, value});

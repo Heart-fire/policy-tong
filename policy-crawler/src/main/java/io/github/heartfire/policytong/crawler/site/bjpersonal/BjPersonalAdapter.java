@@ -2,13 +2,11 @@ package io.github.heartfire.policytong.crawler.site.bjpersonal;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.heartfire.policytong.crawler.manifest.CaptureManifestV2;
-import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
 import io.github.heartfire.policytong.crawler.site.CrawlMetricsContext;
 import io.github.heartfire.policytong.crawler.site.RetryBackoff;
 import io.github.heartfire.policytong.crawler.site.SiteAdapter;
 import io.github.heartfire.policytong.crawler.site.SiteFetchException;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.HttpTransport;
+import io.github.heartfire.policytong.crawler.http.HttpTransport;
 import io.github.heartfire.policytong.crawler.storage.CrawlKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,7 +16,6 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -52,17 +49,15 @@ public final class BjPersonalAdapter implements SiteAdapter {
 
     private final BjPersonalConfig config;
     private final HttpTransport transport;
-    private final CrawlArtifacts artifacts;
     private final BjPersonalListParser listParser = new BjPersonalListParser();
     private final BjPersonalGuideParser guideParser = new BjPersonalGuideParser();
     private final ConcurrentHashMap<String, String> regionCache = new ConcurrentHashMap<>();
     private volatile Map<String, String> areaCodeToPath;
     private volatile long lastRequestNanos;
 
-    public BjPersonalAdapter(BjPersonalConfig config, HttpTransport transport, CrawlArtifacts artifacts) {
+    public BjPersonalAdapter(BjPersonalConfig config, HttpTransport transport) {
         this.config = config;
         this.transport = transport;
-        this.artifacts = artifacts;
     }
 
     @Override
@@ -168,7 +163,7 @@ public final class BjPersonalAdapter implements SiteAdapter {
     }
 
     @Override
-    public CrawledGuide crawlGuide(IndexItem item, String batchId) throws IOException, InterruptedException {
+    public GuideCapture crawlGuide(IndexItem item) throws IOException, InterruptedException {
         HttpTransport.Response response = getWithRetry(item.url(), "GUIDE");
         if (response.status() < 200 || response.status() >= 300) {
             throw SiteFetchException.forStatus("指南页", response.status());
@@ -189,18 +184,8 @@ public final class BjPersonalAdapter implements SiteAdapter {
         String region = resolveRegion(locationCode);
         String stem = safeStem(item.externalId(), item.itemMd5());
 
-        var rawPage = artifacts.putRawPage(rawBytes);
-        var normalized = artifacts.putNormalizedHtml(SOURCE_ID, batchId, stem,
-                parsed.normalizedHtml().getBytes(StandardCharsets.UTF_8));
-        var markdown = artifacts.putMarkdown(SOURCE_ID, batchId, stem,
-                parsed.markdown().getBytes(StandardCharsets.UTF_8));
         String contentMd5 = CrawlKeys.sha256((parsed.title() + "\n" + parsed.markdown()).getBytes(StandardCharsets.UTF_8));
 
-        List<CaptureManifestV2.Link> links = new ArrayList<>();
-        for (var ref : parsed.attachments()) {
-            links.add(new CaptureManifestV2.Link(ref.id(), null, ref.name(), ref.url(), ref.url(), ref.relationHint(),
-                    guessContentType(ref.url()), "pending", null, null, null, null, null));
-        }
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("parserRecipe", PARSER_RECIPE);
         extra.put("locationCode", locationCode);
@@ -208,15 +193,19 @@ public final class BjPersonalAdapter implements SiteAdapter {
         extra.put("category", item.category());
         if (parsed.source() != null) extra.put("executor", parsed.source());
 
-        CaptureManifestV2.Entry entry = new CaptureManifestV2.Entry(CaptureManifestV2.SCHEMA_VERSION, SOURCE_ID,
-                batchId, item.externalId(), item.url(), item.url(), OffsetDateTime.now().toString(),
-                response.status(), response.contentType(), parsed.title(), null, List.of(), item.category(),
-                parsed.source(), "", "", "", "", "", "UNKNOWN", region, null, contentMd5,
-                new CaptureManifestV2.RawPage(rawPage.key(), rawPage.sha256(), rawPage.size()),
-                new CaptureManifestV2.StoredRef(normalized.key(), normalized.sha256()),
-                new CaptureManifestV2.StoredRef(markdown.key(), markdown.sha256()),
-                List.copyOf(links), extra);
-        return new CrawledGuide(entry, List.of());
+        var metadata = new GuideMetadata(parsed.title(), null, List.of(), item.category(), parsed.source(),
+                "", "", "", "", "", "UNKNOWN", region, null, contentMd5, extra);
+        List<AttachmentCandidate> candidates = parsed.attachments().stream()
+                .map(ref -> new AttachmentCandidate(ref.id(), ref.name(), ref.url(), ref.url(), ref.relationHint()))
+                .toList();
+        return new GuideCapture(stem, response, metadata, parsed.normalizedHtml(), placeholders -> parsed.markdown(),
+                candidates);
+    }
+
+    @Override
+    public AttachmentSettings attachmentSettings() {
+        return new AttachmentSettings(transport, config.maxAttachmentsPerPage(), config.maxAttachmentBytes(),
+                config.intervalMinMs());
     }
 
     private JsonNode queryBanshi(String md5Title, String locationCode, int page) throws IOException, InterruptedException {
@@ -285,7 +274,19 @@ public final class BjPersonalAdapter implements SiteAdapter {
             }
         }
         if (codes.isEmpty()) codes.addAll(DEFAULT_DISTRICTS);
-        return new ArrayList<>(codes);
+        List<String> configured = config.districtCodes();
+        if (configured.isEmpty()) return new ArrayList<>(codes);
+        // 配置了区划白名单时只保留匹配的区划（按前 6 位区县编码匹配，兼容区级与街道级编码）
+        Set<String> prefixes = new LinkedHashSet<>();
+        for (String code : configured) prefixes.add(code.substring(0, 6));
+        List<String> matched = new ArrayList<>();
+        for (String code : codes) {
+            if (code.length() >= 6 && prefixes.contains(code.substring(0, 6))) matched.add(code);
+        }
+        if (matched.isEmpty()) {
+            log.warn("【个人服务列表】区划字典未匹配到配置的区划 {}，候选={}", configured, codes);
+        }
+        return matched;
     }
 
     private String resolveRegion(String locationCode) {

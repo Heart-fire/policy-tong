@@ -6,8 +6,6 @@ import java.nio.file.Path;
 /** 存储位置标识解析：minio://bucket/prefix 或本地目录路径。 */
 public final class ObjectStores {
     public static final String DEFAULT_ENDPOINT = "http://127.0.0.1:9000";
-    public static final String DEFAULT_ACCESS_KEY = "policy_minio";
-    public static final String DEFAULT_SECRET_KEY = "policy_minio_dev";
     public static final String DEFAULT_BUCKET = "policy-corpus";
     public static final String DEFAULT_PREFIX = "corpus";
 
@@ -23,8 +21,8 @@ public final class ObjectStores {
             if (bucket.isBlank()) throw new IllegalArgumentException("MinIO 地址需为 minio://bucket/prefix");
             return new MinioObjectStore(
                     env("MINIO_ENDPOINT", DEFAULT_ENDPOINT),
-                    env("MINIO_ACCESS_KEY", DEFAULT_ACCESS_KEY),
-                    env("MINIO_SECRET_KEY", DEFAULT_SECRET_KEY),
+                    credential("MINIO_ACCESS_KEY", "MINIO_ROOT_USER"),
+                    credential("MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD"),
                     bucket, prefix);
         }
         return new LocalObjectStore(Path.of(location));
@@ -37,5 +35,14 @@ public final class ObjectStores {
     private static String env(String name, String fallback) {
         String value = System.getenv(name);
         return value == null || value.isBlank() ? fallback : value;
+    }
+
+    private static String credential(String primary, String fallback) {
+        String value = System.getenv(primary);
+        if (value == null || value.isBlank()) value = System.getenv(fallback);
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException("缺少 MinIO 凭据：请配置环境变量 " + primary + " 或 " + fallback);
+        }
+        return value;
     }
 }

@@ -1,5 +1,6 @@
 package io.github.heartfire.policytong;
 
+import io.github.heartfire.policytong.config.LocalDependencyGuard;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
@@ -7,7 +8,9 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class PolicyAiAgentApplication {
 
     public static void main(String[] args) {
-        SpringApplication.run(PolicyAiAgentApplication.class, args);
+        var application = new SpringApplication(PolicyAiAgentApplication.class);
+        application.addInitializers(new LocalDependencyGuard());
+        application.run(args);
     }
 
 }

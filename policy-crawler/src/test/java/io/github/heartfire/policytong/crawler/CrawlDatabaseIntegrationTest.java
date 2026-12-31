@@ -52,6 +52,14 @@ class CrawlDatabaseIntegrationTest {
     }
 
     @Test
+    void generatesSiteIndependentBatchIdWhenOmitted() {
+        var run = service.start(new CrawlRunService.StartRunRequest("bjpersonal", null, "MANUAL",
+                1, null, null, "tester"));
+        assertTrue(run.batchId().matches("crawl-\\d{8}-\\d{6}"));
+        assertEquals("bjpersonal", run.siteCode());
+    }
+
+    @Test
     void recordsRunRootIndexGuideErrorsAndAttachmentsThroughMappersAndService() {
         var run = service.start(new CrawlRunService.StartRunRequest("bjpolicy", "bj-test-001", "MANUAL", 100,
                 LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31), "tester"));
@@ -93,6 +101,9 @@ class CrawlDatabaseIntegrationTest {
         assertEquals(1, service.listGuidesByRun(run.id()).size());
         assertEquals(1, service.countGuides("bjpolicy", run.id(), null, "测试政策"));
         assertEquals(1, service.listGuidesPage("bjpolicy", run.id(), null, "测试政策", 10, 0).size());
+        assertEquals(1, service.countGuides("bjpolicy", run.id(), null, "京政发 〔2026〕　1号"));
+        assertEquals(0, service.countGuides("bjpolicy", run.id(), null, "%"));
+        assertEquals(0, service.countGuides("bjpolicy", run.id(), null, "4400940.html"));
 
         service.addError(run.id(), "bjpolicy", "ATTACHMENT", itemMd5, guide.url(),
                 "DOWNLOAD_TIMEOUT", "IOException", "下载超时", "{\"url\":\"https://example\"}");

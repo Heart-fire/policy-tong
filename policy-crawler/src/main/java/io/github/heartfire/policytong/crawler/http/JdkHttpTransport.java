@@ -1,9 +1,10 @@
-package io.github.heartfire.policytong.crawler.site.bjpolicy;
+package io.github.heartfire.policytong.crawler.http;
 
 import io.github.heartfire.policytong.crawler.site.AdaptiveThrottle;
 import io.github.heartfire.policytong.crawler.site.SiteFetchException;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -23,14 +24,6 @@ public final class JdkHttpTransport implements HttpTransport {
     private final HttpClient client;
     private final AdaptiveThrottle throttle;
 
-    public JdkHttpTransport(Set<String> allowedHosts, long timeoutMs, LongSupplier intervalMinMs,
-                            LongSupplier intervalMaxMs) {
-        this(allowedHosts, timeoutMs, HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(timeoutMs))
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build(), intervalMinMs, intervalMaxMs);
-    }
-
     public JdkHttpTransport(Set<String> allowedHosts, long timeoutMs, HttpClient client,
                             LongSupplier intervalMinMs, LongSupplier intervalMaxMs) {
         if (allowedHosts == null || allowedHosts.isEmpty()) throw new IllegalArgumentException("缺少允许访问的域名");
@@ -42,25 +35,6 @@ public final class JdkHttpTransport implements HttpTransport {
             long max = Math.max(min, intervalMaxMs.getAsLong());
             return min + (max - min) / 2;
         }, 30_000);
-    }
-
-    public JdkHttpTransport(BeijingConfig config) {
-        this(Set.of(config.allowedHost()), config.timeoutMs(), config::intervalMinMs, config::intervalMaxMs);
-    }
-
-    public JdkHttpTransport(BeijingConfig config, HttpClient client) {
-        this(Set.of(config.allowedHost()), config.timeoutMs(), client, config::intervalMinMs, config::intervalMaxMs);
-    }
-
-    public JdkHttpTransport(BeijingConfig config, HttpClient client, LongSupplier intervalMinMs, LongSupplier intervalMaxMs) {
-        this(Set.of(config.allowedHost()), config.timeoutMs(), client, intervalMinMs, intervalMaxMs);
-    }
-
-    public JdkHttpTransport(BeijingConfig config, LongSupplier intervalMinMs, LongSupplier intervalMaxMs) {
-        this(Set.of(config.allowedHost()), config.timeoutMs(), HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(config.timeoutMs()))
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .build(), intervalMinMs, intervalMaxMs);
     }
 
     @Override
@@ -80,6 +54,28 @@ public final class JdkHttpTransport implements HttpTransport {
         } catch (SiteFetchException e) {
             throttle.onError(host);
             throw e;
+        }
+    }
+
+    @Override
+    public HttpTransport.StreamResponse getStream(String url) throws IOException, InterruptedException {
+        URI uri = validate(url);
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        throttle.acquire(host);
+        HttpRequest request = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofMillis(timeoutMs))
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "*/*")
+                .GET().build();
+        try {
+            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            throttle.onResponse(host, response.statusCode());
+            String contentType = response.headers().firstValue("content-type").orElse("application/octet-stream");
+            long contentLength = response.headers().firstValueAsLong("content-length").orElse(-1L);
+            return new HttpTransport.StreamResponse(response.statusCode(), contentType, contentLength, response.body());
+        } catch (IOException e) {
+            throttle.onError(host);
+            throw SiteFetchException.wrap("HTTP 请求 " + uri.getHost(), e);
         }
     }
 

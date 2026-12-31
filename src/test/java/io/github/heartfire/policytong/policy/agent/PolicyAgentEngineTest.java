@@ -471,13 +471,13 @@ class PolicyAgentEngineTest {
         var model = new ScriptedModel(
                 ScriptedModel.toolCall("c1", "search_knowledge", "{\"query\":\"q2\"}"),
                 "结束");
-        var sourcePlan = new PolicyAgentEngine.SourcePlan("web_search", "q1", "q1", docs -> false);
+        var sourcePlan = new PolicyAgentEngine.SourcePlan("q1", "q1");
         var events = new PolicyAgentEngine(AgentConfig.defaults())
                 .run("系统", "问题", List.of(), model, null, new ToolRegistry(List.of(webSearch, knowledge)),
                         CONTEXT, null, sourcePlan).collectList().block();
         assertNotNull(events);
         assertEquals(1, webCalls.get());
-        assertEquals(1, kbCalls.get());
+        assertEquals(2, kbCalls.get());
         var finished = (PolicyAgentEngine.Finished) events.getLast();
         assertTrue(finished.documents().stream().anyMatch(doc -> page.equals(doc.getText())),
                 "首轮抓取的完整正文保留在证据池");
@@ -496,7 +496,7 @@ class PolicyAgentEngineTest {
         List<ToolResponseMessage> nextTools = toolMessages(model.prompts.get(1));
         assertEquals(1, nextTools.size());
         String reply = nextTools.getFirst().getResponses().getFirst().responseData();
-        assertTrue(reply.contains("chunkId=kb-1"), "模型工具结果也以句柄+摘要回放");
+        assertTrue(reply.contains("chunkId=kb-2"), "模型工具结果也以句柄+摘要回放");
         assertFalse(reply.contains("政策正文内容政策正文内容"));
     }
 

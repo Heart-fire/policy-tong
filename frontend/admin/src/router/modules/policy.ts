@@ -58,6 +58,14 @@ export const collectRoutes: AppRouteRecord = {
       meta: { title: '站点详情', icon: 'ri:global-line', keepAlive: false, isHide: true, roles: ROLES }
     },
     {
+      path: 'captures/:siteCode/:runId', name: 'PolicyCaptureContent', component: '/policy/capture-content',
+      meta: { title: '抓取内容', icon: 'ri:file-list-3-line', keepAlive: false, isHide: true, activePath: '/collect/sources', roles: ROLES }
+    },
+    {
+      path: 'captures/:siteCode/:runId/:guideId', name: 'PolicyCaptureReader', component: '/policy/capture-content',
+      meta: { title: '抓取正文', keepAlive: false, isHide: true, isHideTab: true, activePath: '/collect/sources', roles: ROLES }
+    },
+    {
       path: 'attachments', name: 'PolicyAttachments', component: '/policy/attachments',
       meta: { title: '附件解析', icon: 'ri:attachment-line', keepAlive: false, roles: ROLES }
     },

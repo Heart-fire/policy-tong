@@ -1,5 +1,7 @@
 package io.github.heartfire.policytong.policy.agent.tools;
 
+import io.github.heartfire.policytong.policy.model.UpstreamCircuit;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -44,6 +46,7 @@ public class DeepSeekWebClient {
     private final long searchTimeoutMs;
     private final long fetchTimeoutMs;
     private final HttpClient client;
+    private final UpstreamCircuit circuit = new UpstreamCircuit(3, Duration.ofSeconds(30));
 
     public DeepSeekWebClient(@Value("${spring.ai.deepseek.api-key:}") String apiKey,
                              @Value("${spring.ai.deepseek.base-url:https://api.deepseek.com}") String baseUrl,
@@ -105,6 +108,24 @@ public class DeepSeekWebClient {
     }
 
     private JsonNode post(String endpoint, Map<String, Object> body, long timeoutMs) {
+        var permit = circuit.acquire();
+        if (permit == null) throw new WebToolException(503, "公开搜索暂不可用");
+        try {
+            var response = request(endpoint, body, timeoutMs);
+            circuit.finish(permit, true, false);
+            return response;
+        } catch (WebToolException error) {
+            circuit.finish(permit, false, !Thread.currentThread().isInterrupted()
+                    && (error.status() == 0 || error.status() == 401 || error.status() == 402
+                    || error.status() == 403 || error.status() == 429 || retryable(error.status())));
+            throw error;
+        } catch (RuntimeException error) {
+            circuit.finish(permit, false, false);
+            throw error;
+        }
+    }
+
+    private JsonNode request(String endpoint, Map<String, Object> body, long timeoutMs) {
         String payload;
         try {
             payload = MAPPER.writeValueAsString(body);
@@ -112,10 +133,10 @@ public class DeepSeekWebClient {
             throw new WebToolException(0, "请求序列化失败：" + e.getMessage());
         }
         WebToolException last = null;
-        for (int attempt = 0; attempt <= 2; attempt++) {
+        for (int attempt = 0; attempt < 2; attempt++) {
             if (attempt > 0) {
                 try {
-                    Thread.sleep(attempt == 1 ? 800L : 1600L);
+                    Thread.sleep(500L);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new WebToolException(0, "网页工具调用已取消");
@@ -148,7 +169,7 @@ public class DeepSeekWebClient {
     }
 
     private static boolean retryable(int status) {
-        return status == 408 || status == 429 || status >= 500;
+        return status == 408 || status >= 500;
     }
 
     private static String errorMessage(String body, int status) {

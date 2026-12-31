@@ -1,5 +1,7 @@
 package io.github.heartfire.policytong.policy.agent;
 
+import io.github.heartfire.policytong.policy.model.PolicyModelRouter;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.heartfire.policytong.policy.document.CorpusFiles;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -28,7 +30,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Predicate;
 
 /**
  * 参考 WeKnora AgentEngine 的核心 ReAct 循环：
@@ -49,8 +50,7 @@ public final class PolicyAgentEngine {
     public record ThinkingStep(AgentStep step) implements Event { }
     public record ToolEnd(String callId, String toolName, AgentStep step, boolean success, int evidenceAdded) implements Event { }
     public record Finished(List<Document> documents, Stats stats) implements Event { }
-    public record SourcePlan(String firstTool, String knowledgeQuery, String webQuery,
-                             Predicate<List<Document>> applicable) { }
+    public record SourcePlan(String knowledgeQuery, String webQuery) { }
 
     private record Invocation(AssistantMessage.ToolCall call, AgentTool tool, String callId, JsonNode arguments,
                               String error) { }
@@ -99,6 +99,15 @@ public final class PolicyAgentEngine {
                            ChatOptions baseOptions, ToolRegistry registry, ToolContext context,
                            EvidenceGapPolicy gapPolicy, SourcePlan sourcePlan,
                            java.util.function.Consumer<ModelCallUsage> usageListener) {
+        return run(systemPrompt, userQuestion, history, model, baseOptions, registry, context, gapPolicy,
+                sourcePlan, usageListener, null, false, null);
+    }
+
+    public Flux<Event> run(String systemPrompt, String userQuestion, List<Message> history,
+                           ChatModel model, ChatOptions baseOptions, ToolRegistry registry, ToolContext context,
+                           EvidenceGapPolicy gapPolicy, SourcePlan sourcePlan,
+                           java.util.function.Consumer<ModelCallUsage> usageListener, PolicyModelRouter modelRouter,
+                           boolean allowModelFallback, java.util.function.Consumer<String> modelUsed) {
         return Flux.create(sink -> {
             var sequence = new AtomicInteger();
             var documents = new LinkedHashMap<String, Document>();
@@ -127,11 +136,14 @@ public final class PolicyAgentEngine {
 
             var activeRegistry = registry;
             var attempted = new LinkedHashSet<String>();
+            var route = new PolicyModelRouter.Route(model, baseOptions);
+            boolean switchedModel = false;
             try {
                 if (sourcePlan != null) {
-                    String selected = sourcePlan.firstTool();
                     var firstDigest = new ArrayList<String>();
-                    do {
+                    for (String selected : List.of("web_search", "search_knowledge")) {
+                        if (activeRegistry.get(selected) == null || toolCalls >= config.maxToolCalls()
+                                || System.nanoTime() >= deadlineNanos) continue;
                         checkActive(sink);
                         boolean web = "web_search".equals(selected);
                         var arguments = CorpusFiles.JSON.createObjectNode().put("query",
@@ -154,11 +166,7 @@ public final class PolicyAgentEngine {
                         firstDigest.add(result.success()
                                 ? ToolMessageCompactor.compact(selected, result, seenToolHandles)
                                 : "工具执行失败：" + result.error());
-                        if (web || sourcePlan.applicable().test(List.copyOf(documents.values()))) break;
-                        activeRegistry = new ToolRegistry(registry.all().stream().filter(tool ->
-                                !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
-                        selected = "web_search";
-                    } while (toolCalls < config.maxToolCalls() && System.nanoTime() < deadlineNanos);
+                    }
                     // 服务端首轮查证结果以“句柄+摘要”纯文本放入用户消息（避免 JSON 转义膨胀与整段重复），
                     // 完整正文已进入证据池供回答阶段引用；模型需要时可按 chunkId/URL 回读。
                     messages.set(messages.size() - 1, new UserMessage(userQuestion
@@ -168,7 +176,7 @@ public final class PolicyAgentEngine {
                 while (rounds < config.maxIterations()) {
                     checkActive(sink);
                     // 每轮按当前注册表生成工具定义：MCP 网关工具可在上一轮按需加载新工具。
-                    var toolOptions = toolOptions(baseOptions, activeRegistry);
+                    var toolOptions = toolOptions(route.options(), activeRegistry);
                     if (sourcePlan != null && gapPolicy != null && gapPolicy.complete(List.copyOf(documents.values()))) {
                         stopReason = "evidence_complete";
                         break;
@@ -187,14 +195,35 @@ public final class PolicyAgentEngine {
                     long modelStartedNanos = System.nanoTime();
                     long modelStartedEpochNanos = System.currentTimeMillis() * 1_000_000L;
                     try {
-                        response = callWithRetry(model,
-                                prompt(ToolResultTrimmer.prepareForModel(messages, config.maxToolResultTokens(), compactByCallId), toolOptions),
-                                sink, Math.min(config.llmTimeoutMs(), Math.max(1L, remainingMs)));
+                        var modelPrompt = prompt(ToolResultTrimmer.prepareForModel(messages, config.maxToolResultTokens(),
+                                compactByCallId), toolOptions);
+                        long attemptLimit = Math.min(config.llmTimeoutMs(), Math.max(1L, remainingMs));
+                        if (modelRouter == null) {
+                            response = callWithRetry(route.model(), modelPrompt, sink, attemptLimit, 3);
+                        } else {
+                            long timeout = allowModelFallback && rounds == 0 ? Math.min(attemptLimit, 25_000L) : attemptLimit;
+                            try {
+                                response = modelRouter.call(route, selected ->
+                                        callWithRetry(selected.model(), modelPrompt, sink, timeout, 1));
+                            } catch (java.io.IOException error) {
+                                throw new java.io.UncheckedIOException(error);
+                            }
+                        }
+                        if (modelUsed != null && route.id() != null) modelUsed.accept(route.id());
                         llmCalls++;
                         notifyUsage(usageListener, response, modelStartedNanos, modelStartedEpochNanos);
                     } catch (CancellationException e) {
                         throw e;
                     } catch (RuntimeException error) {
+                        if (modelRouter != null && allowModelFallback && rounds == 0 && !switchedModel
+                                && deadlineNanos - System.nanoTime() >= TimeUnit.SECONDS.toNanos(5)) {
+                            var standby = modelRouter.standby(PolicyModelRouter.Stage.RESEARCH, route, error);
+                            if (standby != null) {
+                                route = standby;
+                                switchedModel = true;
+                                continue;
+                            }
+                        }
                         if (documents.isEmpty() && sourcePlan == null) throw new IllegalStateException("深度思考模型调用失败：" + safeMessage(error), error);
                         degraded = true;
                         // 单次模型调用超时是按剩余预算裁剪的（callTimeout <= remaining < llmTimeout），应归为查证预算耗尽。
@@ -367,9 +396,9 @@ public final class PolicyAgentEngine {
     }
 
     private ChatResponse callWithRetry(ChatModel model, Prompt prompt, reactor.core.publisher.FluxSink<?> sink,
-                                       long callTimeoutMs) {
+                                       long callTimeoutMs, int maxAttempts) {
         RuntimeException last = null;
-        for (int attempt = 0; attempt <= 2; attempt++) {
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
             if (attempt > 0) {
                 try {
                     Thread.sleep(attempt == 1 ? 1000L : 2000L);

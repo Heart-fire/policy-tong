@@ -13,6 +13,8 @@ import org.springframework.web.client.RestClientResponseException;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** 管理后台访问抓取服务（policy-crawler）的代理客户端；所有接口只经管理员会话暴露给前端。 */
 @Component
@@ -83,7 +85,7 @@ public class CollectorAdminClient {
         return send(client.post().uri("/api/collector/runs/{id}/resume", id));
     }
 
-    public JsonNode guides(String siteCode, Long runId, int limit, int offset) {
+    public JsonNode guides(String siteCode, Long runId, String changeType, String keyword, int limit, int offset) {
         int safeLimit = Math.clamp(limit, 1, 200);
         int safeOffset = Math.max(0, offset);
         return read(client.get().uri(uri -> {
@@ -92,7 +94,16 @@ public class CollectorAdminClient {
                     .queryParam("limit", safeLimit)
                     .queryParam("offset", safeOffset);
             if (runId != null) uri.queryParam("runId", runId);
-            return uri.build();
+            Map<String, String> filters = new LinkedHashMap<>();
+            if (changeType != null && !changeType.isBlank()) {
+                uri.queryParam("changeType", "{changeType}");
+                filters.put("changeType", changeType.strip());
+            }
+            if (keyword != null && !keyword.isBlank()) {
+                uri.queryParam("keyword", "{keyword}");
+                filters.put("keyword", keyword.strip());
+            }
+            return uri.build(filters);
         }));
     }
 

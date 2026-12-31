@@ -1,6 +1,7 @@
 package io.github.heartfire.policytong.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.github.heartfire.policytong.policy.admin.AdminService;
 import io.github.heartfire.policytong.policy.admin.CollectorAdminClient;
 import io.github.heartfire.policytong.policy.auth.AuthFailure;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -69,26 +71,27 @@ public class AdminController {
     /** 站点语料管道汇总：下载/解析/向量计数 + 后台任务状态 + 抓取批次概况。 */
     @GetMapping("/sources/{siteCode}/pipeline")
     public Map<String, Object> sitePipeline(@PathVariable("siteCode") String siteCode) {
-        Map<String, Object> result = new LinkedHashMap<>(pipelineService.sitePipeline(siteCode));
-        result.put("crawlerAvailable", true);
+        JsonNode batches;
         try {
-            JsonNode batches = collector.batches(siteCode, 5, 0);
-            result.put("site", batches.path("site"));
-            result.put("batches", batches.path("items"));
-            JsonNode latest = batches.path("items").isArray() && !batches.path("items").isEmpty()
-                    ? batches.path("items").get(0) : null;
-            result.put("latestBatch", latest);
-            boolean crawling = false;
-            if (latest != null) {
-                String status = latest.path("status").asText("");
-                crawling = "RUNNING".equals(status) || "PENDING".equals(status);
-            }
-            result.put("crawling", crawling);
+            batches = collector.batches(siteCode, 5, 0);
         } catch (RuntimeException e) {
+            String fallbackSource = "bjpolicy".equals(siteCode) ? "beijing-gov-policy" : "";
+            var result = pipelineService.sitePipeline(siteCode, fallbackSource);
             result.put("crawlerAvailable", false);
             result.put("crawling", false);
             result.put("crawlerMessage", "暂时无法读取抓取服务，请稍后重试");
+            return result;
         }
+        var site = batches.path("site");
+        var items = batches.path("items");
+        var result = pipelineService.sitePipeline(siteCode, site.path("sourceId").asText(""));
+        result.put("crawlerAvailable", true);
+        result.put("site", site);
+        result.put("batches", items);
+        var latest = items.get(0);
+        result.put("latestBatch", latest);
+        String status = latest == null ? "" : latest.path("status").asText();
+        result.put("crawling", "RUNNING".equals(status) || "PENDING".equals(status));
         return result;
     }
 
@@ -126,12 +129,47 @@ public class AdminController {
     public JsonNode sourceBatches(@PathVariable("siteCode") String siteCode,
                                   @RequestParam(defaultValue = "15") int limit,
                                   @RequestParam(defaultValue = "0") int offset) {
-        return collector.batches(siteCode, limit, offset);
+        var result = collector.batches(siteCode, limit, offset);
+        var batchIds = new ArrayList<String>();
+        for (JsonNode item : result.path("items")) {
+            batchIds.add(item.path("batchId").asText());
+        }
+        var statuses = pipelineService.batchStatuses(siteCode, batchIds);
+        for (JsonNode item : result.path("items")) {
+            if (item instanceof ObjectNode row) {
+                var status = statuses.getOrDefault(row.path("batchId").asText(), Map.of());
+                row.put("parseStatus", status.get("PARSE"));
+                row.put("vectorJobStatus", status.get("VECTOR"));
+            }
+        }
+        return result;
     }
 
     @GetMapping("/sources/{siteCode}/batches/{id}")
     public JsonNode sourceBatch(@PathVariable("siteCode") String siteCode, @PathVariable("id") long id) {
         return collector.batch(siteCode, id);
+    }
+
+    @GetMapping("/sources/{siteCode}/batches/{id}/pipeline")
+    public Map<String, Object> sourceBatchPipeline(@PathVariable("siteCode") String siteCode,
+                                                   @PathVariable("id") long id) {
+        JsonNode batch = collector.batch(siteCode, id);
+        String batchId = batch.path("batchId").asText("");
+        Map<String, Object> result = new LinkedHashMap<>(pipelineService.batchPipeline(siteCode, batchId));
+        result.put("batch", batch);
+        return result;
+    }
+
+    @PostMapping("/sources/{siteCode}/batches/{id}/parse")
+    public Map<String, Object> startBatchParse(@PathVariable("siteCode") String siteCode,
+                                                @PathVariable("id") long id) {
+        return pipelineService.startBatchStage(siteCode, id, true);
+    }
+
+    @PostMapping("/sources/{siteCode}/batches/{id}/vector-index")
+    public Map<String, Object> startBatchVector(@PathVariable("siteCode") String siteCode,
+                                                 @PathVariable("id") long id) {
+        return pipelineService.startBatchStage(siteCode, id, false);
     }
 
     @GetMapping("/sources/{siteCode}/overview")
@@ -159,9 +197,11 @@ public class AdminController {
     @GetMapping("/guides")
     public JsonNode guides(@RequestParam("site") String siteCode,
                            @RequestParam(required = false) Long runId,
+                           @RequestParam(required = false) String changeType,
+                           @RequestParam(required = false) String keyword,
                            @RequestParam(defaultValue = "20") int limit,
                            @RequestParam(defaultValue = "0") int offset) {
-        return collector.guides(siteCode, runId, limit, offset);
+        return collector.guides(siteCode, runId, changeType, keyword, limit, offset);
     }
 
     @GetMapping("/guides/{id}")

@@ -38,6 +38,83 @@ export function fetchSourceBatches(siteCode: string, params: { limit?: number; o
   })
 }
 
+export function fetchBatchPipeline(siteCode: string, runId: number) {
+  return request.get<any>({
+    url: `/api/ai/admin/sources/${encodeURIComponent(siteCode)}/batches/${runId}/pipeline`,
+    showErrorMessage: false
+  })
+}
+
+export function startBatchStage(siteCode: string, runId: number, stage: 'parse' | 'vector-index') {
+  return request.post<any>({
+    url: `/api/ai/admin/sources/${encodeURIComponent(siteCode)}/batches/${runId}/${stage}`,
+    data: {}
+  })
+}
+
+export interface CaptureGuideRow {
+  id: number
+  title: string
+  documentNo?: string
+  publishTime?: string
+  changeType?: string
+}
+
+export interface CaptureAttachment {
+  attachmentId: string
+  anchorText?: string
+  originalUrl?: string
+  rawKey?: string
+  sizeBytes?: number
+  downloadStatus?: string
+  errorMessage?: string
+}
+
+interface CaptureAttachmentLink {
+  attachment_id: string
+  anchor_text?: string
+  url?: string
+  raw_path?: string
+  raw_bytes?: number
+  download_status?: string
+  error_message?: string
+}
+
+export interface CaptureGuideDetail extends CaptureGuideRow {
+  runId: number
+  siteCode: string
+  url?: string
+  markdown?: string
+  markdownKey?: string
+  markdownError?: string
+  normalizedHtmlKey?: string
+  rawPageKey?: string
+  attachments?: CaptureAttachment[]
+  attachmentInfo?: CaptureAttachmentLink[]
+}
+
+export type CaptureChangeType = 'NEW' | 'CHANGED' | 'UNCHANGED'
+
+export function fetchBatchGuides(
+  params: { site: string; runId: number; limit: number; offset: number; keyword?: string; changeType?: CaptureChangeType },
+  signal?: AbortSignal
+) {
+  return request.get<{ items: CaptureGuideRow[]; total: number }>({
+    url: '/api/ai/admin/guides',
+    params,
+    signal,
+    showErrorMessage: false
+  })
+}
+
+export function fetchCaptureGuide(id: number, signal?: AbortSignal) {
+  return request.get<CaptureGuideDetail>({
+    url: `/api/ai/admin/guides/${id}`,
+    signal,
+    showErrorMessage: false
+  })
+}
+
 /** 站点概览（含政策台账） */
 export function fetchSourceOverview(
   siteCode: string,

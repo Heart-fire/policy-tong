@@ -26,6 +26,7 @@ public final class CrawlArtifacts {
         String hash = sha256(bytes);
         String key = "raw/pages/" + hash + ".html";
         if (!store.exists(key)) store.put(key, bytes, "text/html; charset=utf-8");
+        store.verify(key, hash, bytes.length);
         return new Stored(key, hash, bytes.length);
     }
 
@@ -33,7 +34,33 @@ public final class CrawlArtifacts {
         String hash = sha256(bytes);
         String key = "raw/files/" + hash + ".bin";
         if (!store.exists(key)) store.put(key, bytes, "application/octet-stream");
+        store.verify(key, hash, bytes.length);
         return new Stored(key, hash, bytes.length);
+    }
+
+    /** 从临时文件流式上传附件原件（不做回读校验）；同哈希对象已存在时跳过上传。 */
+    public Stored uploadRawFile(java.nio.file.Path file, String sha256, long size, String contentType) throws IOException {
+        if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("SHA-256 无效");
+        String key = "raw/files/" + sha256 + ".bin";
+        if (!store.exists(key)) {
+            try (java.io.InputStream in = java.nio.file.Files.newInputStream(file)) {
+                store.putStream(key, in, size, contentType == null || contentType.isBlank()
+                        ? "application/octet-stream" : contentType);
+            }
+        }
+        return new Stored(key, sha256, size);
+    }
+
+    /** 回读校验已上传的附件对象（大小 + SHA-256），不一致抛 IOException。 */
+    public void verifyRawFile(Stored stored) throws IOException {
+        store.verify(stored.key(), stored.sha256(), stored.size());
+    }
+
+    /** 上传附件原件并回读校验；上传失败可重复调用（已存在则跳过上传），校验失败抛 IOException。 */
+    public Stored putRawFile(java.nio.file.Path file, String sha256, long size, String contentType) throws IOException {
+        Stored stored = uploadRawFile(file, sha256, size, contentType);
+        verifyRawFile(stored);
+        return stored;
     }
 
     public Stored putNormalizedHtml(String sourceId, String batchId, String itemId, byte[] bytes) throws IOException {
@@ -48,7 +75,9 @@ public final class CrawlArtifacts {
             throws IOException {
         String key = "normalized/" + safeSegment(sourceId) + "/" + safeSegment(batchId) + "/" + safeSegment(fileName);
         store.put(key, bytes, contentType);
-        return new Stored(key, sha256(bytes), bytes.length);
+        String hash = sha256(bytes);
+        store.verify(key, hash, bytes.length);
+        return new Stored(key, hash, bytes.length);
     }
 
     private static String safeSegment(String value) {

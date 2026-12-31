@@ -1,13 +1,14 @@
 package io.github.heartfire.policytong.crawler.site;
 
-import io.github.heartfire.policytong.crawler.manifest.CaptureManifestV2;
+import io.github.heartfire.policytong.crawler.http.HttpTransport;
 
 import java.io.IOException;
-import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
- * 站点适配器 SPI：公共抓取编排只依赖该接口，站点差异（列表发现、详情解析、附件处理）由各站点实现。
+ * 站点适配器提供列表发现、详情解析和附件候选。
  */
 public interface SiteAdapter {
     String siteCode();
@@ -22,17 +23,24 @@ public interface SiteAdapter {
     /** 发现待抓条目（INDEX 阶段），返回数量不超过 limit。 */
     List<IndexItem> fetchIndex(int limit) throws IOException, InterruptedException;
 
-    /** 抓取单条详情并生成规范化产物与 Manifest 条目（GUIDE 阶段）。 */
-    CrawledGuide crawlGuide(IndexItem item, String batchId) throws IOException, InterruptedException;
+    /** 抓取并解析单条详情。 */
+    GuideCapture crawlGuide(IndexItem item) throws IOException, InterruptedException;
+
+    AttachmentSettings attachmentSettings();
 
     /** 列表条目（与 crawl_index 字段对应）。 */
     record IndexItem(String title, String url, String externalId, String itemId, String itemMd5, String category) { }
 
-    /** 已处理附件：成功时包含原件存储信息，失败时带错误说明。 */
-    record ProcessedAttachment(String attachmentId, String placeholder, String anchorText, String url, String finalUrl,
-                               String relationHint, String status, String rawKey, String rawSha256, Long rawBytes,
-                               String contentType, String errorMessage, String errorType, OffsetDateTime downloadedAt) { }
+    record AttachmentCandidate(String id, String name, String url, String finalUrl, String relationHint) { }
 
-    /** 详情抓取结果。 */
-    record CrawledGuide(CaptureManifestV2.Entry entry, List<ProcessedAttachment> attachments) { }
+    record AttachmentSettings(HttpTransport transport, int maxPerPage, long maxBytes, long retryIntervalMs) { }
+
+    record GuideMetadata(String title, String documentNo, List<String> issuingOrgans, String category,
+                         String source, String writtenTime, String publishTime, String implementationDate,
+                         String abolitionDate, String validityRaw, String validityStatus, String region,
+                         String documentSpecies, String contentMd5, Map<String, Object> extra) { }
+
+    /** Markdown 渲染函数接收已校验附件的 URL 和占位符。 */
+    record GuideCapture(String fileStem, HttpTransport.Response response, GuideMetadata metadata, String normalizedHtml,
+                        Function<Map<String, String>, String> renderMarkdown, List<AttachmentCandidate> attachments) { }
 }

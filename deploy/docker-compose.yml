@@ -12,7 +12,7 @@ services:
     environment:
       POSTGRES_DB: policy_agent_local
       POSTGRES_USER: policy_dev
-      POSTGRES_PASSWORD: policy_local_dev
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在仓库根目录 .env 中设置 POSTGRES_PASSWORD}
       TZ: Asia/Shanghai
     volumes:
       - postgres-data:/var/lib/postgresql/data
@@ -42,8 +42,8 @@ services:
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: policy_minio
-      MINIO_ROOT_PASSWORD: policy_minio_dev
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?请在仓库根目录 .env 中设置 MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?请在仓库根目录 .env 中设置 MINIO_ROOT_PASSWORD}
     ports:
       # 仅本机可访问控制台；对象存储 API 只在容器网络内使用
       - "127.0.0.1:9001:9001"
@@ -70,12 +70,12 @@ services:
       # 抓取服务使用独立库 policy_crawl（由 postgres 初始化脚本创建）
       POLICY_CRAWL_JDBC_URL: jdbc:postgresql://postgres:5432/policy_crawl
       POLICY_CRAWL_DB_USER: policy_dev
-      POLICY_CRAWL_DB_PASSWORD: policy_local_dev
+      POLICY_CRAWL_DB_PASSWORD: ${POSTGRES_PASSWORD:?请在仓库根目录 .env 中设置 POSTGRES_PASSWORD}
       POLICY_AGENT_BASE_URL: http://app:8123/api
       POLICY_CRAWL_STORAGE: minio://policy-corpus/corpus
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: policy_minio
-      MINIO_SECRET_KEY: policy_minio_dev
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?请在仓库根目录 .env 中设置 MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?请在仓库根目录 .env 中设置 MINIO_ROOT_PASSWORD}
     depends_on:
       postgres:
         condition: service_healthy
@@ -102,15 +102,15 @@ services:
       # 显式覆盖 .env 中可能存在的远程 DB / Redis 地址，确保容器只连 Compose 内部依赖
       DB_URL: jdbc:postgresql://postgres:5432/policy_agent_local
       DB_USERNAME: policy_dev
-      DB_PASSWORD: policy_local_dev
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?请在仓库根目录 .env 中设置 POSTGRES_PASSWORD}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
       REDIS_PASSWORD: ""
       POLICY_COLLECTOR_BASE_URL: http://policy-crawler:8124
       MINIO_ENDPOINT: http://minio:9000
       MINIO_CONSOLE_URL: http://localhost:9001
-      MINIO_ACCESS_KEY: policy_minio
-      MINIO_SECRET_KEY: policy_minio_dev
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?请在仓库根目录 .env 中设置 MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?请在仓库根目录 .env 中设置 MINIO_ROOT_PASSWORD}
       MINIO_BUCKET: policy-corpus
       # 主应用不跑附件解析 worker，由独立 attachment-parser 负责
       POLICY_ATTACHMENT_WORKER_ENABLED: "false"
@@ -143,10 +143,10 @@ services:
       TZ: Asia/Shanghai
       POLICY_PARSER_JDBC_URL: jdbc:postgresql://postgres:5432/policy_agent_local
       POLICY_PARSER_DB_USER: policy_dev
-      POLICY_PARSER_DB_PASSWORD: policy_local_dev
+      POLICY_PARSER_DB_PASSWORD: ${POSTGRES_PASSWORD:?请在仓库根目录 .env 中设置 POSTGRES_PASSWORD}
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: policy_minio
-      MINIO_SECRET_KEY: policy_minio_dev
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?请在仓库根目录 .env 中设置 MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?请在仓库根目录 .env 中设置 MINIO_ROOT_PASSWORD}
       MINIO_BUCKET: policy-corpus
       MINIO_PREFIX: corpus
     depends_on:

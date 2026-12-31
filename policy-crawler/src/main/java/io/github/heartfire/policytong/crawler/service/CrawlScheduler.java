@@ -1,7 +1,6 @@
 package io.github.heartfire.policytong.crawler.service;
 
-import io.github.heartfire.policytong.crawler.site.SiteAdapter;
-import io.github.heartfire.policytong.crawler.site.SiteAdapterRegistry;
+import io.github.heartfire.policytong.crawler.service.command.CollectorCommandService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -18,13 +17,11 @@ public class CrawlScheduler {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final ScheduleConfigService schedule;
-    private final CollectorAdminService admin;
-    private final SiteAdapterRegistry adapters;
+    private final CollectorCommandService commands;
 
-    public CrawlScheduler(ScheduleConfigService schedule, CollectorAdminService admin, SiteAdapterRegistry adapters) {
+    public CrawlScheduler(ScheduleConfigService schedule, CollectorCommandService commands) {
         this.schedule = schedule;
-        this.admin = admin;
-        this.adapters = adapters;
+        this.commands = commands;
     }
 
     @Scheduled(fixedDelay = 30_000, initialDelay = 15_000)
@@ -40,10 +37,7 @@ public class CrawlScheduler {
 
             int limit = config.fullCrawlPages() * ScheduleConfigService.PAGE_SIZE;
             try {
-                String site = adapters.supports("bjpolicy") ? "bjpolicy"
-                        : adapters.all().stream().findFirst().map(SiteAdapter::siteCode).orElse("bjpolicy");
-                var run = admin.startScheduled(site, limit);
-                Long runId = run.get("id") instanceof Number n ? n.longValue() : null;
+                Long runId = commands.startScheduled(limit);
                 schedule.markScheduled(today, runId);
                 log.info("【定时抓取】已触发 runId={} limit={}", runId, limit);
             } catch (IllegalStateException busy) {

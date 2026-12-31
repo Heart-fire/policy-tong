@@ -5,7 +5,7 @@ public record BeijingConfig(String listUrl, String allowedHost, long intervalMin
                             long timeoutMs, int maxAttachmentsPerPage, long maxAttachmentBytes) {
     public static BeijingConfig defaults() {
         return new BeijingConfig("https://www.beijing.gov.cn/zhengce/ztfl/list", "www.beijing.gov.cn",
-                200, 500, 60_000, 20, 20_000_000L);
+                200, 500, 60_000, 20, 100_000_000L);
     }
 
     public BeijingConfig {

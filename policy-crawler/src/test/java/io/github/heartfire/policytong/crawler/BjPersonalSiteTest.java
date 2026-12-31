@@ -1,17 +1,21 @@
 package io.github.heartfire.policytong.crawler;
 
 import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
+import io.github.heartfire.policytong.crawler.service.GuideCaptureService;
 import io.github.heartfire.policytong.crawler.site.SiteAdapter;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalAdapter;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalConfig;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalGuideParser;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalListParser;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.HttpTransport;
+import io.github.heartfire.policytong.crawler.transfer.StreamingAttachmentDownloader;
+import io.github.heartfire.policytong.crawler.http.HttpTransport;
 import io.github.heartfire.policytong.crawler.storage.LocalCrawlObjectStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -81,6 +85,19 @@ class BjPersonalSiteTest {
         assertTrue(md.contains("安定门街道政务服务中心"));
         assertTrue(md.contains("https://banshi.beijing.gov.cn/pubtask/download/doc1.png"));
         assertEquals(1, parsed.attachments().size());
+        assertTrue(md.contains("- 办件类型：承诺件"));
+        assertTrue(md.contains("- 到现场次数：0"));
+        assertTrue(md.contains("- 法定办结时限：22工作日"));
+        assertTrue(md.contains("- 承诺办结时限：22工作日"));
+        assertTrue(md.contains("- 承诺办结时限说明：制作时间不超过30个自然日（换算为22个工作日）。"));
+        assertTrue(md.contains("- 咨询方式：咨询电话：（010）64067350"));
+        assertFalse(md.contains("好差评"));
+        assertFalse(md.contains("指南意见征集"));
+        assertFalse(md.contains("查看所有评价"));
+        assertFalse(md.contains("【展开】"));
+        assertFalse(md.contains("查看详情"));
+        assertFalse(parsed.normalizedHtml().contains("好差评"));
+        assertTrue(parsed.normalizedHtml().contains("办件类型"));
     }
 
     @Test
@@ -102,6 +119,9 @@ class BjPersonalSiteTest {
                 listHtml.getBytes(StandardCharsets.UTF_8)));
         transport.responses.put(GUIDE_URL, new HttpTransport.Response(200, "text/html; charset=utf-8",
                 guideHtml("个人就业登记").getBytes(StandardCharsets.UTF_8)));
+        String attachmentUrl = "https://banshi.beijing.gov.cn/pubtask/download/doc1.png";
+        byte[] attachmentBytes = new byte[]{1, 2, 3, 4};
+        transport.streams.put(attachmentUrl, attachmentBytes);
         // 市级查询返回区划字典
         transport.forms.put("110000000000", """
                 {"ok":true,"data":{"total":0,"docs":[],"aggs":[{"dict":{"110101000000":"东城区"}}]}}
@@ -121,7 +141,7 @@ class BjPersonalSiteTest {
         var store = new LocalCrawlObjectStore(root.resolve("store"));
         var config = new BjPersonalConfig(LIST_URL, API_BASE, Set.of("www.beijing.gov.cn", "banshi.beijing.gov.cn"),
                 List.of("就业"), 0, 0, 1_000);
-        var adapter = new BjPersonalAdapter(config, transport, new CrawlArtifacts(store));
+        var adapter = new BjPersonalAdapter(config, transport);
 
         List<SiteAdapter.IndexItem> index = adapter.fetchIndex(10);
         assertEquals(1, index.size());
@@ -132,7 +152,7 @@ class BjPersonalSiteTest {
         assertEquals("8aeafcf7-4a54-449c-8ada-f2099df211e2", item.externalId());
         assertTrue(transport.formBodies.stream().anyMatch(b -> b.contains("md5Title=" + md5)));
 
-        SiteAdapter.CrawledGuide crawled = adapter.crawlGuide(item, "bjpersonal-test-001");
+        var crawled = new GuideCaptureService(new CrawlArtifacts(store)).capture(adapter, item, "bjpersonal-test-001");
         var entry = crawled.entry();
         assertEquals("beijing-personal-service", entry.source_id());
         assertEquals("bjpersonal", adapter.siteCode());
@@ -149,7 +169,129 @@ class BjPersonalSiteTest {
         assertTrue(markdown.contains("## 申请材料"));
         assertTrue(markdown.contains("## 设定依据"));
         assertEquals(1, entry.links().size());
-        assertEquals("pending", entry.links().get(0).download_status());
+        assertEquals("success", entry.links().get(0).download_status());
+        String expectedSha = CrawlArtifacts.sha256(attachmentBytes);
+        assertEquals("raw/files/" + expectedSha + ".bin", entry.links().get(0).raw_path());
+        assertEquals(expectedSha, entry.links().get(0).raw_sha256());
+        assertEquals(4L, entry.links().get(0).raw_bytes());
+        assertTrue(store.exists(entry.links().get(0).raw_path()));
+        assertTrue(crawled.attachmentErrors().isEmpty());
+    }
+
+    @Test
+    void adapterOnlyExpandsConfiguredDistrict() throws Exception {
+        String listHtml = """
+                <html><body>
+                <div class="bs-box"><h1><span>就业</span></h1><ul>
+                  <li class="item-link show-modal" title="个人就业登记" taskName="个人就业登记" hre="" systemid="sys-1">个人就业登记</li>
+                </ul></div>
+                </body></html>
+                """;
+        String haidianUrl = "https://banshi.beijing.gov.cn/pubtask/task/1/110108000000/"
+                + "642b5ce2-e6c7-4b32-9925-1bcb85f16762.html?locationCode=110108000000";
+        FakeTransport transport = new FakeTransport();
+        transport.responses.put(LIST_URL, new HttpTransport.Response(200, "text/html; charset=utf-8",
+                listHtml.getBytes(StandardCharsets.UTF_8)));
+        transport.forms.put("110000000000", """
+                {"ok":true,"data":{"total":0,"docs":[],"aggs":[{"dict":{"110101000000":"东城区","110108000000":"海淀区"}}]}}
+                """);
+        transport.forms.put("110101000000", """
+                {"ok":true,"data":{"total":1,"docs":[{"titleO":"东城区指南","url":"%s"}],"aggs":[]}}
+                """.formatted(GUIDE_URL));
+        transport.forms.put("110108000000", """
+                {"ok":true,"data":{"total":1,"docs":[{"titleO":"海淀区指南","url":"%s"}],"aggs":[]}}
+                """.formatted(haidianUrl));
+
+        var config = new BjPersonalConfig(LIST_URL, API_BASE, Set.of("www.beijing.gov.cn", "banshi.beijing.gov.cn"),
+                List.of("就业"), List.of("110108000000"), 0, 0, 1_000, 20, 100_000_000L);
+        var adapter = new BjPersonalAdapter(config, transport);
+
+        List<SiteAdapter.IndexItem> index = adapter.fetchIndex(50);
+        assertEquals(1, index.size());
+        assertEquals(haidianUrl, index.get(0).url());
+        assertTrue(transport.formBodies.stream().anyMatch(b -> b.contains("locationCode=110108000000")));
+        assertFalse(transport.formBodies.stream().anyMatch(b -> b.contains("locationCode=110101000000")));
+    }
+
+    @Test
+    void attachmentDownloaderStreamsToStoreAndRejectsOversizedAttachment() throws Exception {
+        var store = new LocalCrawlObjectStore(root.resolve("stream-store"));
+        var artifacts = new CrawlArtifacts(store);
+        String url = "https://banshi.beijing.gov.cn/pubtask/download/sample.png";
+        byte[] payload = "示例附件内容".getBytes(StandardCharsets.UTF_8);
+        FakeTransport transport = new FakeTransport();
+        transport.streams.put(url, payload);
+
+        var ok = StreamingAttachmentDownloader.download(transport, artifacts, url, 1024, 0);
+        assertTrue(ok.success());
+        assertEquals(CrawlArtifacts.sha256(payload), ok.rawSha256());
+        assertEquals(payload.length, ok.rawBytes());
+        assertTrue(store.exists(ok.rawKey()));
+        assertArrayEquals(payload, store.get(ok.rawKey()));
+        assertEquals("{{attachment:" + ok.rawSha256() + "}}", ok.placeholder());
+
+        var tooLarge = StreamingAttachmentDownloader.download(transport, artifacts, url, 2, 0);
+        assertFalse(tooLarge.success());
+        assertTrue(tooLarge.errorMessage().contains("超过大小限制"));
+        assertEquals(2, transport.streamCalls.get(url).get());
+    }
+
+    @Test
+    void uploadRetryReusesTempFileWithoutRedownloading() throws Exception {
+        var backing = new LocalCrawlObjectStore(root.resolve("retry-store"));
+        var store = new FlakyStore(backing, 1, false);
+        var artifacts = new CrawlArtifacts(store);
+        String url = "https://banshi.beijing.gov.cn/pubtask/download/retry.png";
+        byte[] payload = "上传重试示例".getBytes(StandardCharsets.UTF_8);
+        FakeTransport transport = new FakeTransport();
+        transport.streams.put(url, payload);
+
+        var result = StreamingAttachmentDownloader.download(transport, artifacts, url, 1024, 0);
+        assertTrue(result.success());
+        assertEquals(1, transport.streamCalls.get(url).get());
+        assertEquals(2, store.putStreamCalls);
+
+        var verifyFail = new FlakyStore(new LocalCrawlObjectStore(root.resolve("verify-store")), 0, true);
+        var verifyTransport = new FakeTransport();
+        verifyTransport.streams.put(url, payload);
+        var failed = StreamingAttachmentDownloader.download(verifyTransport,
+                new CrawlArtifacts(verifyFail), url, 1024, 0);
+        assertFalse(failed.success());
+        assertEquals("VERIFY", failed.errorType());
+        assertEquals(1, verifyTransport.streamCalls.get(url).get());
+        assertEquals(1, verifyFail.putStreamCalls);
+    }
+
+    /** 模拟上传失败/校验失败的存储包装。 */
+    private static final class FlakyStore implements io.github.heartfire.policytong.crawler.storage.CrawlObjectStore {
+        private final io.github.heartfire.policytong.crawler.storage.CrawlObjectStore delegate;
+        private final int failUploads;
+        private final boolean failVerify;
+        int putStreamCalls;
+
+        FlakyStore(io.github.heartfire.policytong.crawler.storage.CrawlObjectStore delegate,
+                   int failUploads, boolean failVerify) {
+            this.delegate = delegate;
+            this.failUploads = failUploads;
+            this.failVerify = failVerify;
+        }
+
+        @Override public String location() { return delegate.location(); }
+        @Override public boolean exists(String key) throws IOException { return delegate.exists(key); }
+        @Override public byte[] get(String key) throws IOException { return delegate.get(key); }
+        @Override public long size(String key) throws IOException { return delegate.size(key); }
+        @Override public void put(String key, byte[] bytes, String contentType) throws IOException {
+            delegate.put(key, bytes, contentType);
+        }
+        @Override public void putStream(String key, InputStream input, long size, String contentType) throws IOException {
+            putStreamCalls++;
+            if (putStreamCalls <= failUploads) throw new IOException("模拟上传失败");
+            delegate.putStream(key, input, size, contentType);
+        }
+        @Override public void verify(String key, String expectedSha256, long expectedSize) throws IOException {
+            if (failVerify) throw new IOException("模拟校验失败");
+            delegate.verify(key, expectedSha256, expectedSize);
+        }
     }
 
     private static String guideHtml(String title) {
@@ -157,10 +299,24 @@ class BjPersonalSiteTest {
                 <html><head><title>%s_办事指南</title></head><body>
                 <span class="dtaskName">%s</span>
                 <span class="ddeptName">北京市东城区人民政府安定门街道办事处</span>
+                <div class="good-or-bad clearfix">
+                  <ul class="clearfix evaluateUl">
+                    <li><p class="evaluateCon">承诺件</p><p class="orName">办件类型</p></li>
+                    <li><p class="evaluateCon"><span>0</span></p><p class="orName">到现场次数</p></li>
+                    <li><p class="evaluateCon"><span>22</span>工作日</p><p class="orName">法定办结时限</p></li>
+                    <li><p class="evaluateCon"><span> 22</span>工作日</p><p class="orName">承诺办结时限</p></li>
+                  </ul>
+                  <p class="Promise-title"><span class="Promise-text">办件承诺办结时限说明：制作时间不超过30个自然日（换算为22个工作日）。</span><a class="Promise-detail">【查看详情】</a></p>
+                  <div class="evaluate-d"><p>好差评</p><span class="num-span">5.0</span>
+                    <div class="evaluate-btn"><a class="zhinan">指南意见征集</a><a class="pingjia">查看所有评价</a></div>
+                  </div>
+                </div>
                 <div class="basic-main"><table>
                   <tr><td class="td-name">实施机构</td><td></td><td class="td-name">服务对象</td><td></td></tr>
                   <tr><td class="td-name">事项类型</td><td>公共服务</td><td class="td-name">办理形式</td><td></td></tr>
                   <tr><td class="td-name">受理条件</td><td>年龄符合要求。</td></tr>
+                  <tr><td class="td-name">办理时间和地点</td><td colspan="3">安定门街道政务服务中心<span>查看详情</span></td></tr>
+                  <tr><td class="td-name">咨询方式</td><td colspan="3">咨询电话：（010）64067350<span>【展开】</span></td></tr>
                 </table></div>
                 <script>
                 var dataJsonText = {"LCT_DOC_ID":"doc1","VERSION":"20260116"};
@@ -189,6 +345,8 @@ class BjPersonalSiteTest {
         final Map<String, Response> responses = new ConcurrentHashMap<>();
         final Map<String, String> forms = new ConcurrentHashMap<>();
         final List<String> formBodies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final Map<String, byte[]> streams = new ConcurrentHashMap<>();
+        final Map<String, java.util.concurrent.atomic.AtomicInteger> streamCalls = new ConcurrentHashMap<>();
         volatile String areaJson = "{}";
 
         @Override
@@ -196,6 +354,14 @@ class BjPersonalSiteTest {
             Response r = responses.get(url);
             if (r == null) throw new IOException("connection failed: " + url);
             return r;
+        }
+
+        @Override
+        public StreamResponse getStream(String url) throws IOException {
+            streamCalls.computeIfAbsent(url, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+            byte[] body = streams.get(url);
+            if (body == null) return new StreamResponse(404, "text/plain", 0, new ByteArrayInputStream(new byte[0]));
+            return new StreamResponse(200, "image/png", body.length, new ByteArrayInputStream(body));
         }
 
         @Override

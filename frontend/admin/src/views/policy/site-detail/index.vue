@@ -25,15 +25,7 @@
           <ElButton type="primary" :loading="acting === 'crawl' || crawling" :disabled="crawling || !!activeJob" @click="openCrawlDialog">
             <ArtSvgIcon icon="ri:download-2-line" class="mr-1" />开始抓取
           </ElButton>
-          <ElButton type="primary" plain :loading="acting === 'parse' || activeJob?.stage === 'PARSE'" :disabled="crawling || !!activeJob" @click="handleParse()">
-            <ArtSvgIcon icon="ri:file-search-line" class="mr-1" />开始解析
-          </ElButton>
-          <ElButton type="success" plain :loading="acting === 'vector' || activeJob?.stage === 'VECTOR'" :disabled="crawling || !!activeJob" @click="handleVector()">
-            <ArtSvgIcon icon="ri:apps-2-add-line" class="mr-1" />开始向量导入
-          </ElButton>
-          <ElButton v-if="crawling || activeJob" type="danger" plain :loading="acting === 'stop'" @click="handleStop">
-            <ArtSvgIcon icon="ri:stop-circle-line" class="mr-1" />停止任务
-          </ElButton>
+          <ElButton v-if="crawling && latestBatch" type="danger" plain :loading="acting === 'stop'" @click="handleStopCrawl(latestBatch.id)">停止抓取</ElButton>
           <ElButton :loading="loading" circle aria-label="刷新" @click="refreshAll">
             <ArtSvgIcon icon="ri:refresh-line" />
           </ElButton>
@@ -60,77 +52,6 @@
       </ElCol>
     </ElRow>
 
-    <!-- 三段管道进度 -->
-    <div class="art-card p-5 mb-5">
-      <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-        <div>
-          <h3 class="text-base font-semibold text-g-900">数据处理进度</h3>
-          <p class="text-xs text-g-600 mt-1">下载完成后手动开始解析，解析完成后自动链式进行向量导入；抓取进行中不会启动解析或向量化</p>
-        </div>
-      </div>
-
-      <div class="pipeline-stage">
-        <div class="stage-head">
-          <div class="flex items-center gap-2">
-            <span class="stage-index">1</span>
-            <strong>数据抓取（下载）</strong>
-            <span v-if="latestBatch" class="policy-tag" :class="crawlTone(latestBatch.status)">{{ crawlLabel(latestBatch.status) }}</span>
-            <span v-else class="policy-tag gray">暂无批次</span>
-          </div>
-          <ElButton v-if="latestBatch" size="small" text type="primary" @click="openBatch(latestBatch.id)">批次详情</ElButton>
-        </div>
-        <p v-if="latestBatch" class="stage-desc">
-          批次 {{ latestBatch.batchId }} · 成功 {{ formatNum(latestBatch.successCount) }} / {{ formatNum(latestBatch.indexCount || latestBatch.successCount) }}
-          · 失败 {{ formatNum(latestBatch.failedCount) }} · 阶段 {{ stageLabel(latestBatch.stage) }}
-        </p>
-        <p v-else class="stage-desc">还没有抓取批次，点击「开始抓取」下载北京政策原文与附件</p>
-        <div class="stage-track"><div class="stage-fill blue" :style="{ width: crawlPercent + '%' }"></div></div>
-        <p v-if="latestBatch?.vectorStatus && latestBatch.vectorStatus !== 'NONE'" class="text-xs text-g-600 mt-2">
-          旧版同步向量状态：{{ latestBatch.vectorStatus }}（已由下方独立的解析/向量任务取代）
-        </p>
-      </div>
-
-      <div class="pipeline-stage">
-        <div class="stage-head">
-          <div class="flex items-center gap-2">
-            <span class="stage-index">2</span>
-            <strong>文档解析</strong>
-            <span class="policy-tag" :class="jobTone(parseJob?.status)">{{ jobLabel(parseJob?.status) }}</span>
-          </div>
-          <ElButton size="small" type="primary" plain :disabled="crawling || !!activeJob" :loading="acting === 'parse'" @click="handleParse()">开始解析</ElButton>
-        </div>
-        <p class="stage-desc">
-          {{ jobDesc(parseJob, '解析批次清单为文档版本与片段（不向量化），完成后自动开始向量导入') }}
-        </p>
-        <p v-if="parseJob?.message && parseJob.status !== 'COMPLETED'" class="stage-msg">{{ parseJob.message }}</p>
-        <div class="stage-track"><div class="stage-fill green" :style="{ width: jobPercent(parseJob) + '%' }"></div></div>
-      </div>
-
-      <div class="pipeline-stage last">
-        <div class="stage-head">
-          <div class="flex items-center gap-2">
-            <span class="stage-index">3</span>
-            <strong>向量导入</strong>
-            <span class="policy-tag" :class="jobTone(vectorJob?.status)">{{ jobLabel(vectorJob?.status) }}</span>
-          </div>
-          <ElButton size="small" type="success" plain :disabled="crawling || !!activeJob" :loading="acting === 'vector'" @click="handleVector()">开始向量导入</ElButton>
-        </div>
-        <p class="stage-desc">
-          {{ jobDesc(vectorJob, '为已解析文档生成向量并发布索引；可单独触发，处理含解析完成的附件') }}
-        </p>
-        <p v-if="vectorJob?.message && vectorJob.status !== 'COMPLETED'" class="stage-msg">{{ vectorJob.message }}</p>
-        <div class="stage-track"><div class="stage-fill purple" :style="{ width: jobPercent(vectorJob) + '%' }"></div></div>
-      </div>
-
-      <div v-if="activeJob" class="mt-4 p-3 rounded-lg bg-orange-50 text-orange-700 text-xs flex flex-wrap items-center justify-between gap-2">
-        <span>
-          正在执行：{{ activeJob.stage === 'PARSE' ? '文档解析' : '向量导入' }} · {{ jobLabel(activeJob.status) }}
-          · {{ activeJob.processed }} / {{ activeJob.total }}（失败 {{ activeJob.failed }}）
-        </span>
-        <ElButton size="small" type="danger" plain :loading="acting === 'stop'" @click="handleStop">停止任务</ElButton>
-      </div>
-    </div>
-
     <!-- 批次与政策台账 -->
     <div class="art-card p-5">
       <ElTabs v-model="activeTab" @tab-change="onTabChange">
@@ -140,8 +61,14 @@
             <ElTableColumn label="触发" width="90">
               <template #default="{ row }">{{ row.triggerType === 'SCHEDULE' ? '定时' : '手动' }}</template>
             </ElTableColumn>
-            <ElTableColumn label="状态" width="110">
+            <ElTableColumn label="抓取状态" width="110">
               <template #default="{ row }"><span class="policy-tag" :class="crawlTone(row.status)">{{ crawlLabel(row.status) }}</span></template>
+            </ElTableColumn>
+            <ElTableColumn label="解析状态" width="100">
+              <template #default="{ row }"><span class="policy-tag" :class="jobTone(row.parseStatus)">{{ jobLabel(row.parseStatus) }}</span></template>
+            </ElTableColumn>
+            <ElTableColumn label="向量入库" width="100">
+              <template #default="{ row }"><span class="policy-tag" :class="jobTone(row.vectorJobStatus)">{{ jobLabel(row.vectorJobStatus) }}</span></template>
             </ElTableColumn>
             <ElTableColumn label="总数" width="80" align="right"><template #default="{ row }">{{ formatNum(row.indexCount) }}</template></ElTableColumn>
             <ElTableColumn label="成功" width="80" align="right"><template #default="{ row }">{{ formatNum(row.successCount) }}</template></ElTableColumn>
@@ -150,8 +77,8 @@
             <ElTableColumn label="结束时间" min-width="160"><template #default="{ row }">{{ formatTime(row.finishedAt) }}</template></ElTableColumn>
             <ElTableColumn label="操作" width="220" fixed="right">
               <template #default="{ row }">
-                <ElButton link type="primary" :disabled="crawling || !!activeJob || !canParseBatch(row)" @click="handleParse(row.batchId)">解析该批</ElButton>
-                <ElButton link type="primary" @click="openBatch(row.id)">详情</ElButton>
+                <ElButton link type="primary" @click="openBatch(row.id)">批次详情</ElButton>
+                <ElButton link type="primary" @click="openCapturePage(row.id)">查看内容</ElButton>
                 <ElButton v-if="row.status === 'RUNNING' || row.status === 'PENDING'" link type="danger" :disabled="acting === 'stop'" @click="handleStopCrawl(row.id)">停止</ElButton>
               </template>
             </ElTableColumn>
@@ -193,7 +120,7 @@
         :show-submit="false"
       />
       <p class="text-xs text-g-600 m-0">
-        抓取阶段只下载原文与附件并写入清单；不会自动解析或向量化，下载完成后请手动点击「开始解析」。
+        抓取阶段只下载原文与附件并写入清单；不会自动解析或向量化，下载完成后可在批次详情中开始解析。
       </p>
       <template #footer>
         <ElButton :disabled="acting === 'crawl'" @click="crawlDialog = false">取消</ElButton>
@@ -212,29 +139,71 @@
           <span>开始 {{ formatTime(batchDetail.startedAt) }}</span>
           <span>结束 {{ formatTime(batchDetail.finishedAt) }}</span>
         </div>
-        <div v-if="batchDetail.stats" class="text-xs text-g-600 mb-3">
-          新增 {{ batchDetail.stats.newCount ?? 0 }} · 变更 {{ batchDetail.stats.changedCount ?? 0 }} · 未变 {{ batchDetail.stats.unchangedCount ?? 0 }}
+        <div v-if="batchDetail.stats?.guide" class="text-xs text-g-600 mb-3">
+          新增 {{ batchDetail.stats.guide.new ?? 0 }} · 变更 {{ batchDetail.stats.guide.changed ?? 0 }} · 未变 {{ batchDetail.stats.guide.unchanged ?? 0 }}
         </div>
-        <div v-if="batchErrors.length" class="batch-errors">
-          <h4 class="text-sm font-semibold mb-2">失败记录（{{ batchErrors.length }}）</h4>
+        <div class="pipeline-stage">
+          <div class="stage-head">
+            <div class="flex flex-wrap items-center gap-2">
+              <strong>数据抓取</strong>
+              <span class="policy-tag" :class="crawlTone(batchDetail.status)">{{ crawlLabel(batchDetail.status) }}</span>
+            </div>
+            <ElButton v-if="isActive(batchDetail.status)" size="small" type="danger" plain :loading="acting === 'stop'" @click="handleStopCrawl(batchDetail.id)">停止抓取</ElButton>
+          </div>
+          <ElProgress class="mt-2" :percentage="crawlPercent" />
+          <p v-if="batchDetail.errorMessage" class="stage-msg">{{ batchDetail.errorMessage }}</p>
+        </div>
+        <div v-for="stage in processingStages" :key="stage.key" class="pipeline-stage">
+          <div class="stage-head">
+            <div class="flex flex-wrap items-center gap-2">
+              <strong>{{ stage.title }}</strong>
+              <span class="policy-tag" :class="jobTone(stage.job?.status)">{{ jobLabel(stage.job?.status) }}</span>
+            </div>
+            <ElButton
+              v-if="stage.job && isActive(stage.job.status)"
+              size="small"
+              type="danger"
+              plain
+              :loading="acting === 'stop-batch'"
+              :disabled="stage.job.stopRequested || !!acting"
+              @click="handleStopBatchJob(stage.job.id)"
+            >{{ stage.job.stopRequested ? '停止请求已提交' : '停止任务' }}</ElButton>
+            <ElButton
+              v-else
+              size="small"
+              :type="stage.key === 'parse' ? 'primary' : 'success'"
+              plain
+              :loading="acting === stage.key"
+              :disabled="!canProcessBatch || !!acting"
+              @click="handleBatchStage(stage.key)"
+            >{{ stage.action }}</ElButton>
+          </div>
+          <p v-if="stage.job" class="stage-desc">{{ jobDesc(stage.job) }}</p>
+          <p v-if="stage.job?.message && stage.job.status !== 'COMPLETED'" class="stage-msg">{{ stage.job.message }}</p>
+          <ElProgress class="mt-2" :percentage="jobPercent(stage.job)" />
+        </div>
+        <div v-if="batchError" class="mt-2">
+          <span class="stage-msg" role="alert">{{ batchError }}</span>
+          <ElButton link type="primary" @click="refreshBatch(false)">重试</ElButton>
+        </div>
+        <details v-if="batchErrors.length" class="batch-errors mt-4">
+          <summary class="text-sm font-semibold cursor-pointer">失败记录（{{ batchErrors.length }}）</summary>
           <ul>
             <li v-for="item in batchErrors" :key="item.id || item.url">
               <span class="policy-tag red">{{ item.stage || item.errorCode || '错误' }}</span>
               <span class="ml-2">{{ item.message || item.errorMessage || item.url }}</span>
             </li>
           </ul>
-        </div>
-        <p v-else class="text-xs text-g-600">本批次暂无失败记录</p>
+        </details>
       </div>
+      <div v-else-if="batchError">
+        <p class="stage-msg" role="alert">{{ batchError }}</p>
+        <ElButton link type="primary" @click="refreshBatch(false)">重试</ElButton>
+      </div>
+      <ElSkeleton v-else :rows="4" animated />
       <template #footer>
         <ElButton @click="batchDialog = false">关闭</ElButton>
-        <ElButton
-          v-if="batchDetail"
-          type="primary"
-          :disabled="crawling || !!activeJob || !canParseBatch(batchDetail)"
-          :loading="acting === 'parse'"
-          @click="handleParse(batchDetail.batchId); batchDialog = false"
-        >解析该批次</ElButton>
+        <ElButton v-if="batchDetail" @click="openCapturePage(batchDetail.id)">查看抓取内容</ElButton>
       </template>
     </ElDialog>
   </div>
@@ -247,10 +216,10 @@
     fetchSitePipeline,
     fetchSourceBatches,
     fetchSourceOverview,
+    fetchBatchPipeline,
+    startBatchStage,
     startCrawl,
     stopCrawl,
-    startParse,
-    startVectorIndex,
     stopPipelineJob
   } from '@/api/policy'
   import request from '@/utils/http'
@@ -282,15 +251,28 @@
     { label: '批次号（可选，留空自动生成）', key: 'batchId', type: 'input', props: { placeholder: '例如 bj-1000-20261218-01', maxlength: 80 } }
   ])
   const batchDialog = ref(false)
-  const batchDetail = ref<any>(null)
+  const selectedRunId = ref<number | null>(null)
+  const batchPipeline = ref<any>(null)
   const batchErrors = ref<any[]>([])
+  const batchError = ref('')
+  let batchPollTimer: ReturnType<typeof setTimeout> | undefined
+  let batchRequest = 0
 
   const site = computed(() => pipeline.value?.site || {})
   const latestBatch = computed(() => pipeline.value?.latestBatch || null)
   const crawling = computed(() => Boolean(pipeline.value?.crawling))
   const activeJob = computed(() => pipeline.value?.activeJob || null)
-  const parseJob = computed(() => pipeline.value?.latestParseJob || null)
-  const vectorJob = computed(() => pipeline.value?.latestVectorJob || null)
+  const batchDetail = computed(() => batchPipeline.value?.batch || null)
+  const isActive = (status?: string) => status === 'PENDING' || status === 'RUNNING'
+  const processingStages = computed(() => [
+    { key: 'parse' as const, title: '文档解析', action: '开始解析', job: batchPipeline.value?.parse },
+    { key: 'vector-index' as const, title: '向量入库', action: '开始向量入库', job: batchPipeline.value?.vector }
+  ])
+  const canProcessBatch = computed(() => {
+    const current = batchDetail.value
+    return current && ['SUCCESS', 'PARTIAL', 'STOPPED'].includes(current.status) && current.successCount > 0
+      && !crawling.value && !activeJob.value && !processingStages.value.some(({ job }) => isActive(job?.status))
+  })
 
   const statCards = computed(() => [
     {
@@ -300,9 +282,9 @@
       icon: 'ri:file-list-3-line'
     },
     {
-      label: '已下载文档',
-      value: formatNum(latestBatch.value?.successCount ?? 0),
-      sub: latestBatch.value ? `最近批次 ${latestBatch.value.batchId}` : '暂无抓取批次',
+      label: '已下载附件',
+      value: formatNum(site.value?.attachmentCount),
+      sub: '站点累计去重',
       icon: 'ri:download-cloud-2-line'
     },
     {
@@ -320,12 +302,12 @@
   ])
 
   const crawlPercent = computed(() => {
-    const b = latestBatch.value
+    const b = batchDetail.value
     if (!b) return 0
-    if (['SUCCESS', 'PARTIAL', 'FAILED', 'STOPPED'].includes(b.status)) return 100
+    if (b.status === 'SUCCESS') return 100
     const total = Number(b.indexCount || 0)
     if (!total) return 0
-    return Math.min(100, ((Number(b.successCount || 0) + Number(b.failedCount || 0)) / total) * 100)
+    return Math.min(100, Math.round(((Number(b.successCount || 0) + Number(b.failedCount || 0)) / total) * 100))
   })
 
   const CRAWL_LABELS: Record<string, [string, string]> = {
@@ -360,16 +342,14 @@
     const d = new Date(v)
     return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString('zh-CN')
   }
-  const canParseBatch = (row: any) => row && ['SUCCESS', 'PARTIAL', 'STOPPED'].includes(row.status)
   const jobPercent = (job: any) => {
     if (!job) return 0
     if (job.status === 'COMPLETED') return 100
     const total = Number(job.total || 0)
     if (total <= 0) return 0
-    return Math.min(100, ((Number(job.processed || 0) + Number(job.failed || 0)) / total) * 100)
+    return Math.min(100, Math.round(((Number(job.processed || 0) + Number(job.failed || 0)) / total) * 100))
   }
-  const jobDesc = (job: any, emptyText: string) => {
-    if (!job) return emptyText
+  const jobDesc = (job: any) => {
     const parts = [`成功 ${formatNum(job.processed)}`, `失败 ${formatNum(job.failed)}`, `总计 ${formatNum(job.total)}`]
     return `${job.stage === 'PARSE' ? '解析' : '向量'}任务：${parts.join(' · ')}（${formatTime(job.finishedAt || job.startedAt || job.createdAt)}）`
   }
@@ -467,69 +447,36 @@
     }
   }
 
-  const handleParse = async (batchId?: string) => {
-    if (crawling.value || activeJob.value) {
-      ElMessage.warning('当前有抓取或处理任务在执行，请等待完成或先停止')
-      return
-    }
+  const handleBatchStage = async (stage: 'parse' | 'vector-index') => {
+    const current = batchDetail.value
+    if (!canProcessBatch.value || !current || acting.value) return
+    const label = stage === 'parse' ? '开始解析' : '开始向量入库'
+    acting.value = stage
     try {
-      if (!batchId) {
-        await ElMessageBox.confirm(
-          '将解析最新已完成批次的清单（不重新下载），解析完成后会自动开始向量导入。是否继续？',
-          '开始解析',
-          { type: 'info', confirmButtonText: '开始解析', cancelButtonText: '取消' }
-        )
-      }
-    } catch { return }
-    acting.value = 'parse'
-    try {
-      await startParse(siteCode.value, batchId)
-      ElMessage.success('已开始解析任务，完成后将自动进入向量导入')
-      await refreshAll()
-    } catch (e: any) {
-      ElMessage.error(e?.message || '开始解析失败')
+      const action = stage === 'parse'
+        ? '解析结束后，成功解析的内容会自动进入向量入库。'
+        : '该任务处理当前批次已解析、待入库的内容。'
+      const confirmed = await ElMessageBox.confirm(`批次 ${current.batchId}。${action}`, label, { type: 'info' })
+        .then(() => true, () => false)
+      if (!confirmed || selectedRunId.value !== current.id || !batchDialog.value) return
+      await startBatchStage(siteCode.value, current.id, stage)
+      ElMessage.success(`已为批次 ${current.batchId} 提交任务`)
+      await Promise.all([refreshBatch(false), refreshAll()])
+    } catch (error: any) {
+      ElMessage.error(error?.message || '提交任务失败')
     } finally {
       acting.value = ''
     }
   }
 
-  const handleVector = async () => {
-    if (crawling.value || activeJob.value) {
-      ElMessage.warning('当前有抓取或处理任务在执行，请等待完成或先停止')
-      return
-    }
+  const handleStopBatchJob = async (jobId: string) => {
+    acting.value = 'stop-batch'
     try {
-      await ElMessageBox.confirm(
-        '将为所有已解析但未索引的文档与附件生成向量并发布索引（会调用 Embedding 模型）。是否继续？',
-        '开始向量导入',
-        { type: 'info', confirmButtonText: '开始向量导入', cancelButtonText: '取消' }
-      )
-    } catch { return }
-    acting.value = 'vector'
-    try {
-      await startVectorIndex(siteCode.value)
-      ElMessage.success('已开始向量导入任务')
-      await refreshAll()
-    } catch (e: any) {
-      ElMessage.error(e?.message || '开始向量导入失败')
-    } finally {
-      acting.value = ''
-    }
-  }
-
-  const handleStop = async () => {
-    acting.value = 'stop'
-    try {
-      if (activeJob.value) {
-        await stopPipelineJob(activeJob.value.id)
-        ElMessage.success('已请求停止当前处理任务')
-      } else if (latestBatch.value?.id) {
-        await stopCrawl(latestBatch.value.id)
-        ElMessage.success('已请求停止抓取')
-      }
-      await refreshAll()
-    } catch (e: any) {
-      ElMessage.error(e?.message || '停止失败')
+      await stopPipelineJob(jobId)
+      ElMessage.success('已请求停止本批次任务')
+      await refreshBatch(false)
+    } catch (error: any) {
+      ElMessage.error(error?.message || '停止失败')
     } finally {
       acting.value = ''
     }
@@ -540,7 +487,7 @@
     try {
       await stopCrawl(runId)
       ElMessage.success('已请求停止抓取')
-      await refreshAll()
+      await Promise.all([refreshAll(), refreshBatch(false)])
     } catch (e: any) {
       ElMessage.error(e?.message || '停止失败')
     } finally {
@@ -548,21 +495,57 @@
     }
   }
 
-  const openBatch = async (runId: number) => {
-    batchDetail.value = null
-    batchErrors.value = []
-    batchDialog.value = true
+  const refreshBatch = async (silent = true) => {
+    const runId = selectedRunId.value
+    if (!batchDialog.value || runId === null) return
+    clearTimeout(batchPollTimer)
+    const requestId = ++batchRequest
+    const currentRequest = () => requestId === batchRequest && batchDialog.value && selectedRunId.value === runId
+    const wasProcessing = processingStages.value.some(({ job }) => isActive(job?.status))
     try {
-      const detail = await request.get<any>({ url: `/api/ai/admin/sources/${encodeURIComponent(siteCode.value)}/batches/${runId}` })
-      batchDetail.value = detail
-      try {
-        const errors = await request.get<any>({ url: '/api/ai/admin/errors', params: { runId, limit: 50, offset: 0 } })
-        batchErrors.value = errors?.items || []
-      } catch { batchErrors.value = [] }
-    } catch (e: any) {
-      ElMessage.error(e?.message || '读取批次详情失败')
-      batchDialog.value = false
+      const detail = await fetchBatchPipeline(siteCode.value, runId)
+      if (!currentRequest()) return
+      const wasRunning = isActive(batchDetail.value?.status)
+      batchPipeline.value = detail
+      batchError.value = ''
+      if (wasProcessing && !processingStages.value.some(({ job }) => isActive(job?.status))) {
+        void loadBatches()
+      }
+      if (!silent || (wasRunning && !isActive(detail.batch?.status))) {
+        const errors = await request.get<{ items: any[] }>({
+          url: '/api/ai/admin/errors', params: { runId, limit: 50, offset: 0 }, showErrorMessage: false
+        }).catch(() => null)
+        if (currentRequest() && errors) batchErrors.value = errors.items
+      }
+    } catch {
+      if (currentRequest()) batchError.value = '读取批次进度失败，请重试'
+    } finally {
+      if (currentRequest() && (wasProcessing || isActive(batchDetail.value?.status)
+        || processingStages.value.some(({ job }) => isActive(job?.status)))) {
+        batchPollTimer = setTimeout(() => void refreshBatch(), 3000)
+      }
     }
+  }
+
+  const openBatch = (runId: number) => {
+    selectedRunId.value = runId
+    batchPipeline.value = null
+    batchErrors.value = []
+    batchError.value = ''
+    batchDialog.value = true
+    return refreshBatch(false)
+  }
+
+  watch(batchDialog, (open) => {
+    if (!open) {
+      clearTimeout(batchPollTimer)
+      batchRequest++
+    }
+  })
+
+  const openCapturePage = (runId: number) => {
+    batchDialog.value = false
+    return router.push({ name: 'PolicyCaptureContent', params: { siteCode: siteCode.value, runId } })
   }
 
   onMounted(async () => {
@@ -571,6 +554,8 @@
 
   onBeforeUnmount(() => {
     if (pollTimer) clearTimeout(pollTimer)
+    clearTimeout(batchPollTimer)
+    batchRequest++
   })
 </script>
 
@@ -596,7 +581,6 @@
     padding: 14px 0;
     border-bottom: 1px dashed var(--art-gray-200, #e5e7eb);
   }
-  .pipeline-stage.last { border-bottom: 0; padding-bottom: 4px; }
   .stage-head {
     display: flex;
     align-items: center;
@@ -605,44 +589,17 @@
     font-size: 14px;
     color: var(--art-gray-900, #1f2937);
   }
-  .stage-index {
-    display: inline-grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: rgba(37, 99, 235, 0.1);
-    color: #2563eb;
-    font-size: 12px;
-    font-weight: 600;
-  }
   .stage-desc {
-    margin: 6px 0 8px 30px;
+    margin: 6px 0 8px;
     font-size: 12px;
     color: var(--art-gray-600, #6b7280);
   }
   .stage-msg {
-    margin: 0 0 8px 30px;
+    margin: 6px 0 8px;
     font-size: 12px;
     color: #b45309;
     word-break: break-all;
   }
-  .stage-track {
-    height: 8px;
-    margin-left: 30px;
-    border-radius: 999px;
-    overflow: hidden;
-    background: var(--art-gray-100, #eef0f4);
-  }
-  .stage-fill {
-    height: 100%;
-    min-width: 2px;
-    border-radius: 999px;
-    transition: width 0.3s ease;
-  }
-  .stage-fill.blue { background: #3b82f6; }
-  .stage-fill.green { background: #22c55e; }
-  .stage-fill.purple { background: #8b5cf6; }
   :deep(.el-button + .el-button) { margin-left: 0; }
   .batch-errors ul { list-style: none; padding: 0; margin: 0; max-height: 260px; overflow-y: auto; }
   .batch-errors li {

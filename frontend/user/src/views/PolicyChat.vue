@@ -36,6 +36,10 @@
       </div>
       <ElButton class="new-chat" :icon="ChatDotRound" @click="handleNewChat">新建对话</ElButton>
       <nav class="feature-nav" aria-label="个人功能">
+        <button type="button" :disabled="connectionStatus === 'connecting'" @click="openWriting">
+          <ElIcon aria-hidden="true"><EditPen /></ElIcon>
+          公文写作
+        </button>
         <button type="button" :class="{ active: isFavoritesRoute }" @click="openFavorites">
           <ElIcon aria-hidden="true"><Star /></ElIcon>
           收藏夹
@@ -291,6 +295,9 @@
                 :failed="Boolean(msg.error)"
                 :elapsed-seconds="msg.elapsedSeconds"
               />
+              <p v-if="webSearchFailed(msg)" class="web-search-notice" role="status">
+                公开搜索暂不可用，本次使用已取得的资料。
+              </p>
               <div
                 v-if="msg.content"
                 class="markdown-body ai-bubble"
@@ -518,101 +525,30 @@
           ></textarea>
           <div class="composer-toolbar">
             <div class="mode-picker">
-              <button
-                type="button"
-                ref="modeTriggerRef"
-                class="mode-trigger"
-                aria-haspopup="dialog"
-                :aria-controls="modeMenuOpen ? 'policy-mode-menu' : undefined"
-                :aria-expanded="modeMenuOpen"
-                :disabled="connectionStatus === 'connecting'"
-                @click="toggleModeMenu"
-              >
-                <ElIcon class="mode-icon" aria-hidden="true"><component :is="currentMode.icon" /></ElIcon>
-                <span>{{ currentMode.label }}</span>
-                <ElIcon class="mode-caret" aria-hidden="true"><ArrowDown /></ElIcon>
-              </button>
-              <Teleport to="body">
-                <Transition name="chat-pop">
-                  <section
-                    v-if="modeMenuOpen"
-                    id="policy-mode-menu"
-                    ref="modeMenuRef"
-                    class="mode-menu"
-                    :style="modeMenuPosition"
-                    role="dialog"
-                    aria-labelledby="policy-mode-title"
-                    tabindex="-1"
-                    @keydown.esc.stop.prevent="handleModeEscape"
-                  >
-                    <header class="mode-menu-header">
-                      <button
-                        v-if="modelSubmenuOpen"
-                        type="button"
-                        class="mode-back"
-                        aria-label="返回回答设置"
-                        @click="showModelMenu(false)"
-                      >←</button>
-                      <h2 id="policy-mode-title">{{ modelSubmenuOpen ? '选择模型' : '回答设置' }}</h2>
-                      <button
-                        type="button"
-                        class="mode-close"
-                        aria-label="关闭回答设置"
-                        @click="closeModeMenu(true)"
-                      >×</button>
-                    </header>
-
-                    <div v-if="!modelSubmenuOpen" class="mode-menu-body">
-                      <button
-                        type="button"
-                        class="mode-option model-entry"
-                        @click="showModelMenu(true)"
-                      >
-                        <span class="mode-option-main">
-                          <strong>模型</strong>
-                          <small>{{ currentModelLabel }}</small>
-                        </span>
-                        <span class="mode-arrow" aria-hidden="true">›</span>
-                      </button>
-                      <div class="mode-menu-divider"></div>
-                      <div class="mode-menu-label">回答模式</div>
-                      <button
-                        v-for="mode in chatModes"
-                        :key="mode.value"
-                        type="button"
-                        class="mode-option"
-                        :aria-pressed="selectedMode === mode.value"
-                        @click="selectMode(mode.value)"
-                      >
-                        <span class="mode-option-main">
-                          <strong>{{ mode.label }}</strong>
-                          <small>{{ mode.description }}</small>
-                        </span>
-                        <span v-if="selectedMode === mode.value" class="mode-check" aria-hidden="true">✓</span>
-                      </button>
-                    </div>
-                    <div v-else class="mode-menu-body chat-content-enter" aria-label="模型列表">
-                      <div v-for="provider in modelCatalog.providers" :key="provider.id" class="model-provider">
-                        <h3 class="model-provider-label">{{ provider.label }}</h3>
-                        <button
-                          v-for="item in provider.models"
-                          :key="item.id"
-                          type="button"
-                          class="mode-option compact"
-                          :aria-pressed="selectedModel === item.id"
-                          @click="selectModel(item.id)"
-                        >
-                          <span class="mode-option-main">
-                            <strong>{{ item.label }}</strong>
-                            <small v-if="item.description">{{ item.description }}</small>
-                          </span>
-                          <span v-if="selectedModel === item.id" class="mode-check" aria-hidden="true">✓</span>
-                        </button>
-                      </div>
-                    </div>
-                  </section>
-                </Transition>
-              </Teleport>
+              <template v-if="selectedMode !== 'writing'">
+                <button
+                  type="button"
+                  class="mode-trigger"
+                  :aria-pressed="selectedMode === 'research'"
+                  :disabled="connectionStatus === 'connecting'"
+                  @click="toggleResearch"
+                >
+                  <ElIcon aria-hidden="true"><Aim /></ElIcon>
+                  深度思考
+                  <ElIcon v-if="selectedMode === 'research'" aria-hidden="true"><Check /></ElIcon>
+                </button>
+                <button
+                  type="button"
+                  class="mode-trigger"
+                  :aria-pressed="webSearchEnabled"
+                  :disabled="connectionStatus === 'connecting'"
+                  @click="webSearchEnabled = !webSearchEnabled"
+                >
+                  <ElIcon aria-hidden="true"><Search /></ElIcon>
+                  联网搜索
+                  <ElIcon v-if="webSearchEnabled" aria-hidden="true"><Check /></ElIcon>
+                </button>
+              </template>
               <div v-if="selectedMode === 'writing'" class="writing-chip">
                 <button
                   type="button"
@@ -634,13 +570,6 @@
                   ×
                 </button>
               </div>
-              <ElButton
-                v-else
-                class="skill-button"
-                :icon="EditPen"
-                :disabled="connectionStatus === 'connecting'"
-                @click="openWriting"
-              >写作</ElButton>
             </div>
             <span v-if="!hasConversation && modeHint" class="mode-hint">{{
               modeHint
@@ -1421,7 +1350,7 @@ import { computed, ref, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useHead } from '@vueuse/head'
 import { useRoute, useRouter } from 'vue-router'
 import { ElButton, ElIcon, ElInput } from 'element-plus'
-import { Aim, ArrowDown, ArrowUp, ChatDotRound, Check, Close, EditPen, FolderOpened, Hide, Lightning, Lock, QuestionFilled, RefreshRight, Search, Setting, Star, SwitchButton, Top, User, UserFilled, View } from '@element-plus/icons-vue'
+import { Aim, ArrowDown, ArrowUp, ChatDotRound, Check, Close, EditPen, FolderOpened, Hide, Lock, QuestionFilled, RefreshRight, Search, Setting, Star, SwitchButton, Top, User, UserFilled, View } from '@element-plus/icons-vue'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/icon/style/css'
 import 'element-plus/es/components/input/style/css'
@@ -1430,7 +1359,6 @@ import {
   chatWithResearchAgent,
   chatWithWriting,
   getCurrentUser,
-  getAvailableModels,
   getWritingTypes,
   getConversations,
   getConversation,
@@ -1477,59 +1405,8 @@ const router = useRouter()
 const route = useRoute()
 const isKnowledgeRoute = computed(() => route.name === 'KnowledgeBases')
 const isFavoritesRoute = computed(() => route.name === 'Favorites')
-
-const chatModes = [
-  { value: 'qa', label: '快速回答', description: '基于知识库快速作答', icon: Lightning },
-  { value: 'research', label: '深度思考', description: '按证据缺口多轮查证库内政策', icon: Aim }
-]
-const writingMode = {
-  value: 'writing',
-  label: '写作',
-  description: '起草通知、请示、报告等公文',
-  icon: EditPen
-}
-const fallbackModelCatalog = {
-  defaultModel: 'deepseek-flash',
-  providers: [
-    {
-      id: 'qwen',
-      label: '通义千问',
-      models: [
-        { id: 'qwen3.8-max', label: 'qwen3.8-max', description: '复杂任务与长文本推理' },
-        { id: 'qwen3.8-flash', label: 'qwen3.8-flash', description: '快速响应与日常问答' },
-        { id: 'qwen3.7-flash', label: 'qwen3.7-flash', description: '通用快速回答' },
-        { id: 'qwen3.7-plus', label: 'qwen3.7-plus', description: '均衡性能与成本' },
-        { id: 'qwen3.7-max', label: 'qwen3.7-max', description: '高质量复杂任务' }
-      ]
-    },
-    {
-      id: 'deepseek',
-      label: 'DeepSeek',
-      models: [
-        { id: 'deepseek-flash', label: 'deepseek-flash', description: '适合深度思考' }
-      ]
-    }
-  ]
-}
-const modelCatalog = ref(fallbackModelCatalog)
-const modelSubmenuOpen = ref(false)
-const selectedModel = ref(
-  (() => {
-    try {
-      return localStorage.getItem('policyPreferredModel') || ''
-    } catch {
-      return ''
-    }
-  })() || 'deepseek-flash'
-)
 const selectedMode = ref('qa')
-const modeMenuOpen = ref(false)
-const modeTriggerRef = ref(null)
-const modeMenuRef = ref(null)
-const modeMenuPosition = ref({})
-const currentMode = computed(() =>
-  chatModes.find((mode) => mode.value === (selectedMode.value === 'writing' ? modeBeforeWriting.value : selectedMode.value)) || chatModes[0]
-)
+const webSearchEnabled = ref(false)
 const fallbackWritingTypes = [
   { id: 'general', label: '通用公文', description: '自动判断文种并起草' },
   { id: 'notice', label: '通知', description: '发布事项、安排工作' },
@@ -1571,34 +1448,9 @@ async function loadWritingTypes() {
     /* 接口不可用时保留内置写作类型 */
   }
 }
-
-const currentModelLabel = computed(() => {
-  for (const provider of modelCatalog.value.providers || []) {
-    const found = (provider.models || []).find((item) => item.id === selectedModel.value)
-    if (found) return found.label || found.id
-  }
-  return selectedModel.value
-})
-
-async function loadModels() {
-  try {
-    const data = await getAvailableModels()
-    if (data?.providers?.length) {
-      modelCatalog.value = data
-      const ids = data.providers.flatMap((provider) =>
-        (provider.models || []).map((item) => item.id)
-      )
-      if (!ids.includes(selectedModel.value)) {
-        selectedModel.value = data.defaultModel || ids[0]
-      }
-    }
-  } catch {
-    /* 接口不可用时保留内置模型清单 */
-  }
-}
 const modeHint = computed(() =>
   selectedMode.value === 'research'
-    ? '按证据缺口多轮查证知识库与公开官方资料'
+    ? webSearchEnabled.value ? '多轮查证政策库与公开资料' : '多轮查证政策库'
     : selectedMode.value === 'writing'
       ? '按公文规范起草，事实仅来自你提供的素材'
       : ''
@@ -1767,6 +1619,7 @@ async function selectSession(session) {
         content: message.content,
         isUser: message.role === 'USER',
         mode: message.mode,
+        enableWebSearch: message.enableWebSearch === true,
         sources: Array.isArray(message.sources) ? message.sources : [],
         steps: Array.isArray(message.steps) ? message.steps : [],
         time: message.createdAt
@@ -1781,6 +1634,7 @@ async function selectSession(session) {
       messages.value = msgs
       selectedMode.value =
         msgs.at(-1)?.mode || detail.conversation.mode || 'qa'
+      webSearchEnabled.value = msgs.at(-1)?.enableWebSearch === true
       sourcesOpen.value = false
       sidebarOpen.value = false
       showScrollDown.value = false
@@ -1796,6 +1650,7 @@ async function selectSession(session) {
   rememberTemporarySession()
   chatId.value = session.id
   selectedMode.value = session.messages.at(-1)?.mode || 'qa'
+  webSearchEnabled.value = session.messages.at(-1)?.enableWebSearch === true
   messages.value = JSON.parse(JSON.stringify(session.messages))
   sourcesOpen.value = false
   sidebarOpen.value = false
@@ -2239,6 +2094,7 @@ async function continueFromFavorite(fav) {
       content: message.content,
       isUser: message.role === 'USER',
       mode: message.mode,
+      enableWebSearch: message.enableWebSearch === true,
       sources: Array.isArray(message.sources) ? message.sources : [],
       steps: Array.isArray(message.steps) ? message.steps : [],
       time: message.createdAt ? new Date(message.createdAt).getTime() : Date.now(),
@@ -2246,6 +2102,7 @@ async function continueFromFavorite(fav) {
     }))
     messages.value = msgs
     selectedMode.value = msgs.at(-1)?.mode || conversation.conversation.mode || 'qa'
+    webSearchEnabled.value = msgs.at(-1)?.enableWebSearch === true
     feedbackOpenIndex.value = -1
     favoritesView.value = ''
     activeFavorite.value = null
@@ -2593,32 +2450,18 @@ function openAdmin() {
   window.open('/admin/', '_blank', 'noopener')
 }
 
-function selectMode(mode) {
+function chooseResearchMode() {
   if (connectionStatus.value === 'connecting') return
-  if (mode === 'research' && !authUser.value) {
-    closeModeMenu(true)
+  if (!authUser.value) {
     requireLogin('深度分析')
     return
   }
-  selectedMode.value = mode
-  sidebarOpen.value = false
-  if (mode === 'writing') {
-    closeModeMenu()
-  } else {
-    writingTypePanelOpen.value = false
-    writingType.value = ''
-    if (modeMenuOpen.value) showModelMenu(true)
-  }
+  selectedMode.value = 'research'
 }
 
-function selectModel(value) {
-  selectedModel.value = value
-  try {
-    localStorage.setItem('policyPreferredModel', value)
-  } catch {
-    /* 存储不可用时仅本次生效 */
-  }
-  closeModeMenu(true)
+function toggleResearch() {
+  if (selectedMode.value === 'research') selectedMode.value = 'qa'
+  else chooseResearchMode()
 }
 
 function openWriting() {
@@ -2628,7 +2471,6 @@ function openWriting() {
     selectedMode.value = 'writing'
     writingType.value = ''
   }
-  closeModeMenu()
   writingTypePanelOpen.value = true
   sidebarOpen.value = false
   nextTick(() => {
@@ -2677,70 +2519,6 @@ function clearWriting() {
     modeBeforeWriting.value === 'research' && !authUser.value
       ? 'qa'
       : modeBeforeWriting.value || 'qa'
-}
-
-function positionModeMenu() {
-  if (!modeMenuOpen.value || !modeTriggerRef.value) return
-
-  const anchor = modeTriggerRef.value.getBoundingClientRect()
-  const viewport = window.visualViewport
-  const top = viewport?.offsetTop ?? 0
-  const left = viewport?.offsetLeft ?? 0
-  const width = viewport?.width ?? document.documentElement.clientWidth
-  const height = viewport?.height ?? document.documentElement.clientHeight
-  if (anchor.bottom <= top || anchor.top >= top + height) {
-    closeModeMenu()
-    return
-  }
-  const margin = 12
-  const gap = 8
-  const menuWidth = Math.max(0, Math.min(320, width - margin * 2))
-  const above = anchor.top - top - gap - margin
-  const below = top + height - anchor.bottom - gap - margin
-  const opensAbove = above >= 320 || above >= below
-  const maxHeight = Math.max(0, Math.min(420, opensAbove ? above : below))
-
-  modeMenuPosition.value = {
-    left: `${Math.max(left + margin, Math.min(anchor.left, left + width - margin - menuWidth))}px`,
-    width: `${menuWidth}px`,
-    maxHeight: `${maxHeight}px`,
-    top: opensAbove ? 'auto' : `${anchor.bottom + gap}px`,
-    bottom: opensAbove ? `${document.documentElement.clientHeight - anchor.top + gap}px` : 'auto'
-  }
-}
-
-function showModelMenu(show) {
-  modelSubmenuOpen.value = show
-  nextTick(() => {
-    positionModeMenu()
-    modeMenuRef.value?.focus({ preventScroll: true })
-  })
-}
-
-function closeModeMenu(restoreFocus = false) {
-  modeMenuOpen.value = false
-  if (restoreFocus) modeTriggerRef.value?.focus({ preventScroll: true })
-}
-
-function handleModeEscape() {
-  if (modelSubmenuOpen.value) showModelMenu(false)
-  else closeModeMenu(true)
-}
-
-function toggleModeMenu() {
-  if (connectionStatus.value === 'connecting') return
-  if (modeMenuOpen.value) {
-    closeModeMenu()
-    return
-  }
-  modelSubmenuOpen.value = false
-  modeMenuOpen.value = true
-  positionModeMenu()
-  nextTick(() => modeMenuRef.value?.focus({ preventScroll: true }))
-}
-
-function chooseResearchMode() {
-  selectMode('research')
 }
 
 function requireLogin(feature) {
@@ -2886,12 +2664,19 @@ watch(hasConversation, async (_, __, onCleanup) => {
 
 let eventSource = null
 
+function webSearchFailed(message) {
+  const searches = message.steps?.filter((step) => step.name === 'web_search') || []
+  return searches.some((step) => step.status === 'FAILED') &&
+    !searches.some((step) => step.status === 'COMPLETED')
+}
+
 // ── 消息管理 ──────────────────────────────────────────────
 const addMessage = (content, isUser) => {
   messages.value.push({
     content,
     isUser,
     mode: selectedMode.value,
+    enableWebSearch: selectedMode.value !== 'writing' && webSearchEnabled.value,
     sources: [],
     time: Date.now()
   })
@@ -2906,7 +2691,6 @@ const sendMessage = (repeat = false) => {
     return
   }
 
-  closeModeMenu()
   const text = inputMessage.value.trim()
   if (repeat !== true) addMessage(text, true)
   inputMessage.value = ''
@@ -2919,16 +2703,17 @@ const sendMessage = (repeat = false) => {
 
   const requestChatId = chatId.value
   const requestMode = selectedMode.value
+  const requestWebSearch = requestMode !== 'writing' && webSearchEnabled.value
   const aiMessageIndex = messages.value.length
   addMessage('', false)
 
   connectionStatus.value = 'connecting'
   const stream =
     requestMode === 'research'
-      ? chatWithResearchAgent(text, selectedModel.value || undefined, chatId.value)
+      ? chatWithResearchAgent(text, undefined, requestChatId, requestWebSearch)
       : requestMode === 'writing'
-        ? chatWithWriting(text, selectedModel.value || undefined, chatId.value, writingType.value || undefined)
-        : chatWithPolicyApp(text, chatId.value, selectedModel.value || undefined)
+        ? chatWithWriting(text, undefined, requestChatId, writingType.value || undefined)
+        : chatWithPolicyApp(text, requestChatId, undefined, requestWebSearch)
   eventSource = stream
   const isCurrent = () =>
     eventSource === stream && chatId.value === requestChatId
@@ -3050,7 +2835,7 @@ const sendMessage = (repeat = false) => {
         if (status === 'STEP_LIMIT')
           message.error = '本次分析达到步骤上限，可以缩小范围后继续提问。'
         else if (status === 'INCOMPLETE')
-          message.error = '回答生成超时，已保留已生成的内容；可以缩小范围或重新提问。'
+          message.error = '回答生成中断，已保留已生成的内容。可以重新生成。'
         else if (status === 'TIMED_OUT')
           message.error = '本次回答超时，未生成完整内容，请稍后重试或缩小范围。'
         else if (status === 'CANCELLED')
@@ -3143,6 +2928,7 @@ const regenerate = () => {
   const lastIndex = messages.value.length - 1
   if (!messages.value[lastIndex].isUser) messages.value.splice(lastIndex, 1)
   selectedMode.value = lastUserMsg.mode || 'qa'
+  webSearchEnabled.value = lastUserMsg.enableWebSearch === true
   inputMessage.value = lastUserMsg.content
   sendMessage(true)
 }
@@ -3196,7 +2982,6 @@ const copyMessage = async (msg, index) => {
 const handleNewChat = () => {
   stopGenerate()
   if (route.path !== '/') router.push('/')
-  closeModeMenu()
   favoritesView.value = ''
   profileView.value = false
   accountMenuOpen.value = false
@@ -3204,6 +2989,10 @@ const handleNewChat = () => {
   exitSelectionMode()
   rememberTemporarySession()
   messages.value = []
+  selectedMode.value = 'qa'
+  webSearchEnabled.value = false
+  writingType.value = ''
+  writingTypePanelOpen.value = false
   connectionStatus.value = 'disconnected'
   sourcesOpen.value = false
   chatId.value = crypto.randomUUID()
@@ -3225,12 +3014,6 @@ watch(
 
 // ── 生命周期 ──────────────────────────────────────────────
 function handleDocumentClick(event) {
-  if (modeMenuOpen.value) {
-    const path = event.composedPath()
-    if (!path.includes(modeTriggerRef.value) && !path.includes(modeMenuRef.value)) {
-      closeModeMenu()
-    }
-  }
   if (accountMenuOpen.value && !accountAreaRef.value?.contains(event.target)) {
     accountMenuOpen.value = false
   }
@@ -3293,14 +3076,9 @@ onMounted(() => {
     if (authUser.value) syncAccountData()
     syncRouteView()
   })
-  loadModels()
   loadWritingTypes()
   document.addEventListener('click', handleDocumentClick)
   window.addEventListener('keydown', handleGlobalKeydown)
-  window.addEventListener('resize', positionModeMenu)
-  window.addEventListener('scroll', positionModeMenu, true)
-  window.visualViewport?.addEventListener('resize', positionModeMenu)
-  window.visualViewport?.addEventListener('scroll', positionModeMenu)
   // 只清理旧版游客记录，其他业务存储保持原样。
   try {
     localStorage.removeItem('policyChatSessions')
@@ -3319,10 +3097,6 @@ onBeforeUnmount(() => {
   stopGenerate()
   document.removeEventListener('click', handleDocumentClick)
   window.removeEventListener('keydown', handleGlobalKeydown)
-  window.removeEventListener('resize', positionModeMenu)
-  window.removeEventListener('scroll', positionModeMenu, true)
-  window.visualViewport?.removeEventListener('resize', positionModeMenu)
-  window.visualViewport?.removeEventListener('scroll', positionModeMenu)
 })
 </script>
 <style scoped>
@@ -3489,168 +3263,20 @@ onBeforeUnmount(() => {
   background: #eaf1ff;
   color: #2563eb;
 }
+.mode-trigger[aria-pressed='true'] {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.mode-trigger:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.web-search-notice {
+  margin: 0 0 8px;
+  color: #92400e;
+  font-size: 13px;
+}
 .mode-trigger:disabled {
-  cursor: default;
-}
-.mode-icon {
-  color: #2563eb;
-  font-size: 13px;
-}
-.mode-caret {
-  font-size: 11px;
-  color: #94a3b8;
-}
-.mode-menu {
-  position: fixed;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid #e1e6ef;
-  border-radius: 14px;
-  background: #fff;
-  color: #1e293b;
-  font-family: var(--policy-chat-font);
-  box-shadow: 0 12px 32px #0f172a24;
-}
-.mode-menu:focus {
-  outline: none;
-}
-.mode-menu button:focus-visible {
-  outline-offset: -2px;
-}
-.mode-menu-header {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  min-height: 46px;
-  gap: 6px;
-  padding: 7px 10px 7px 14px;
-  border-bottom: 1px solid #eef1f5;
-}
-.mode-menu-header h2 {
-  flex: 1;
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-}
-.mode-back,
-.mode-close {
-  display: grid;
-  place-items: center;
-  width: 29px;
-  height: 29px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #506079;
-  font-size: 17px;
-  line-height: 1;
-}
-.mode-back:hover,
-.mode-close:hover {
-  background: #eef3fd;
-  color: #2563eb;
-}
-.mode-menu-body {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding: 6px;
-}
-.model-provider + .model-provider {
-  margin-top: 6px;
-  padding-top: 4px;
-  border-top: 1px solid #eef1f5;
-}
-.mode-arrow {
-  color: #94a3b8;
-  font-size: 16px;
-  line-height: 1;
-}
-.model-provider-label {
-  padding: 8px 8px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #475569;
-}
-.mode-menu-label {
-  padding: 4px 8px;
-  font-size: 11px;
-  color: #94a3b8;
-}
-.mode-menu-divider {
-  height: 1px;
-  background: #e5e9f1;
-  margin: 8px 0;
-}
-.mode-option {
-  width: 100%;
-  border: 0;
-  font-family: inherit;
-  transition: background-color 140ms ease;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 10px;
-  border-radius: 9px;
-  background: transparent;
-  text-align: left;
-}
-.mode-option:hover {
-  background: #f8f9fc;
-}
-.mode-option[aria-pressed='true'] {
-  background: #eaf1ff;
-}
-.mode-option-main {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.mode-option strong {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1e293b;
-}
-.mode-option small {
-  font-size: 11px;
-  color: #64748b;
-}
-.mode-option.compact {
-  padding: 7px 10px;
-}
-.mode-check {
-  color: #2563eb;
-  font-size: 13px;
-}
-.skill-button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  background: transparent;
-  color: #475569;
-  font-size: 12px;
-  border: 1px solid #e5e9f1 !important;
-}
-.skill-button:hover {
-  background: #f8f9fc;
-  color: #2563eb;
-}
-.skill-button.active {
-  background: #eaf1ff;
-  color: #2563eb;
-  border-color: #93b4f5 !important;
-}
-.skill-button:disabled {
-  opacity: 0.6;
   cursor: default;
 }
 .writing-types-panel {
@@ -4558,8 +4184,7 @@ onBeforeUnmount(() => {
 .welcome-mode .composer textarea {
   min-height: 62px;
 }
-.welcome-mode .mode-trigger,
-.welcome-mode .skill-button {
+.welcome-mode .mode-trigger {
   min-height: 32px;
 }
 .welcome-suggestions {
@@ -5318,7 +4943,7 @@ onBeforeUnmount(() => {
 
 /* 交互反馈与页面切换 */
 .chat-shell :is(.toggle-sidebar, .mobile-menu, .new-chat, .history-item, .feature-nav button,
-  .prompt-pill, .mode-trigger, .skill-button,
+  .prompt-pill, .mode-trigger,
   .writing-chip-label, .writing-chip-close, .answer-actions button),
 .chat-shell a,
 .dialog-primary,

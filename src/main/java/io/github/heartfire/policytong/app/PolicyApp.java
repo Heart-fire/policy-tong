@@ -3,6 +3,7 @@ package io.github.heartfire.policytong.app;
 import io.github.heartfire.policytong.policy.agent.AgentStep;
 import io.github.heartfire.policytong.policy.chat.ConversationContextCompressor;
 import io.github.heartfire.policytong.policy.kb.KbScope;
+import io.github.heartfire.policytong.policy.model.PolicyModelRouter;
 import io.github.heartfire.policytong.policy.retrieval.CitationCorrector;
 import io.github.heartfire.policytong.policy.retrieval.PolicyEvidenceService;
 import io.github.heartfire.policytong.policy.retrieval.PolicyResearchService;
@@ -41,6 +42,12 @@ import java.util.function.Supplier;
 /** 根据模式加载对应 Skill；问答与深度分析只基于已入库知识库，写作模式不依赖检索。 */
 @Component
 public class PolicyApp {
+    private PolicyModelRouter modelRouter;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setModelRouter(PolicyModelRouter modelRouter) {
+        this.modelRouter = modelRouter;
+    }
     private static final String QA_PROMPT = "system/qa";
     private static final String RESEARCH_PROMPT = "system/research";
     private static final String SMALL_TALK_PROMPT = "system/small-talk";
@@ -140,12 +147,28 @@ public class PolicyApp {
     public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
                                           ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
                                           java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
+        return streamAnswer(question, conversationId, model, memory, options, asOf, scope, diagnosticsListener, false);
+    }
+
+    public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
+                                          ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
+                                          java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener,
+                                          boolean enableWebSearch) {
+        return streamAnswer(question, conversationId, model, memory, options, asOf, scope, diagnosticsListener,
+                enableWebSearch, true);
+    }
+
+    public Flux<StreamEvent> streamAnswer(String question, String conversationId, ChatModel model,
+                                          ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
+                                          java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener,
+                                          boolean enableWebSearch, boolean allowModelFallback) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         return Flux.defer(() -> {
             var compressed = contextCompressor.compress(conversationId, question, memory.get(conversationId));
             var history = compressed.history();
             var rewrite = quickAnswerRewriter.rewrite(question, history);
             var diagnostics = new java.util.LinkedHashMap<String, Object>();
+            diagnostics.put("allowModelFallback", allowModelFallback);
             diagnostics.put("rewriteMs", rewrite.elapsedMs());
             diagnostics.put("rewriteTimedOut", "timeout".equals(rewrite.status()));
             diagnostics.put("rewriteStatus", rewrite.status());
@@ -162,10 +185,24 @@ public class PolicyApp {
             } else if (rewrite.mustClarify()) {
                 diagnostics.put("policySourceRoute", "clarification");
                 output = clarification(rewrite);
+            } else if (enableWebSearch) {
+                putHistoryDiagnostics(diagnostics, compressed);
+                var shared = withPromptVersions(diagnostics, QA_PROMPT);
+                if (diagnosticsListener != null) diagnosticsListener.accept(shared);
+                output = researchService.quickAnswerWithWeb(question, rewrite, asOf == null ? todayDate() : asOf, scope)
+                        .concatMap(update -> switch (update) {
+                            case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
+                            case PolicyResearchService.Result result -> {
+                                shared.putAll(result.bundle().diagnostics());
+                                yield answerWithEvidence(question, model, options, QA_PROMPT, result.bundle(), history, rewrite, shared);
+                            }
+                            case PolicyResearchService.Step ignored -> Flux.empty();
+                        });
+                return rememberTurn(output, memory, conversationId, question);
             } else if (!evidenceService.canSearch(scope, rewrite.scope(), rewrite.query(), SkillMode.QA, skillRegistry)) {
                 diagnostics.put("policySourceRoute", "outside_coverage");
                 output = Flux.just(new StreamEvent("sources", List.of()), new StreamEvent(null,
-                        "当前知识库没有覆盖你要查的地区或适用范围。可以切换到深度思考，查找相关官方资料。"));
+                        "当前知识库没有覆盖你要查的地区或适用范围。可以开启联网搜索，查找相关官方资料。"));
             } else {
                 var bundle = evidenceService.retrieveQuickAnswer(question, rewrite, asOf == null ? todayDate() : asOf,
                         scope, skillRegistry);
@@ -202,7 +239,23 @@ public class PolicyApp {
     public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
                                             ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
                                             java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
-        return streamResearchWithEvidence(question, conversationId, model, memory, options, asOf, scope, diagnosticsListener);
+        return streamAnalysis(question, conversationId, model, memory, options, asOf, scope, diagnosticsListener, false);
+    }
+
+    public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
+                                            ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
+                                            java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener,
+                                            boolean enableWebSearch) {
+        return streamAnalysis(question, conversationId, model, memory, options, asOf, scope, diagnosticsListener,
+                enableWebSearch, true);
+    }
+
+    public Flux<StreamEvent> streamAnalysis(String question, String conversationId, ChatModel model,
+                                            ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
+                                            java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener,
+                                            boolean enableWebSearch, boolean allowModelFallback) {
+        return streamResearchWithEvidence(question, conversationId, model, memory, options, asOf, scope,
+                diagnosticsListener, enableWebSearch, allowModelFallback);
     }
 
     /** 公文写作：按公文写作 Skill 起草，不强制要求知识库命中证据。 */
@@ -243,7 +296,8 @@ public class PolicyApp {
 
     private Flux<StreamEvent> streamResearchWithEvidence(String question, String conversationId, ChatModel model,
                                                          ChatMemory memory, ChatOptions options, LocalDate asOf, KbScope scope,
-                                                         java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener) {
+                                                         java.util.function.Consumer<java.util.Map<String, Object>> diagnosticsListener,
+                                                         boolean enableWebSearch, boolean allowModelFallback) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         // 重写与检索在工作线程执行。
         return Flux.defer(() -> {
@@ -283,13 +337,24 @@ public class PolicyApp {
             AgentStep rewriteStep = AgentStep.completed(0, AgentStep.SKILL, "query-rewrite", "需求梳理",
                     question, rewriteSummary, rewrite.elapsedMs());
             Flux<StreamEvent> rewriteEvent = Flux.just(new StreamEvent("step", rewriteStep.toMap()));
+            var webStatus = new java.util.concurrent.atomic.AtomicReference<String>();
             var output = rewriteEvent.concatWith(researchService.investigate(rewrite.query(), rewrite.query(), requestDate,
-                            model, options, scope, rewrite.scope(), rewrite.publicSearchQuery(), rewrite.intents())
+                            model, options, scope, rewrite.scope(), rewrite.publicSearchQuery(), rewrite.intents(), enableWebSearch,
+                            allowModelFallback)
                     .concatMap(update -> switch (update) {
                         case PolicyResearchService.Step step -> Flux.just(new StreamEvent("research_step", step));
-                        case PolicyResearchService.Trace trace -> Flux.just(new StreamEvent("step", trace.step().toMap()));
+                        case PolicyResearchService.Trace trace -> {
+                            if ("web_search".equals(trace.step().name()) && !"RUNNING".equals(trace.step().status())) {
+                                if ("COMPLETED".equals(trace.step().status())) webStatus.set("completed");
+                                else webStatus.compareAndSet(null, "failed");
+                            }
+                            yield Flux.just(new StreamEvent("step", trace.step().toMap()));
+                        }
                         case PolicyResearchService.Result result -> {
                             var diagnostics = new LinkedHashMap<String, Object>(result.bundle().diagnostics());
+                            diagnostics.put("allowModelFallback", allowModelFallback);
+                            if (enableWebSearch) diagnostics.put("webSearchStatus",
+                                    webStatus.get() == null ? "unavailable" : webStatus.get());
                             diagnostics.put("rewriteMs", rewrite.elapsedMs());
                             diagnostics.put("rewriteStatus", rewrite.status());
                             diagnostics.put("rewriteModel", rewrite.modelId());
@@ -371,7 +436,7 @@ public class PolicyApp {
         if (bundle.evidence().isEmpty() && bundle.externalResults().isEmpty()) {
             return sourceEvent.concatWithValues(new StreamEvent(null,
                     research ? "本次查证未找到足够依据，暂不能确认当地的具体办理要求。可以在当地政府或政务服务网站核对该事项。"
-                            : "当前知识库未找到足够依据。可以切换到深度思考，查找相关官方资料。"));
+                            : "本次查证未找到足够依据，暂不能确认具体办理要求。"));
         }
         Flux<StreamEvent> stepEvents;
         if (research) {
@@ -412,9 +477,10 @@ public class PolicyApp {
         String current = question.equals(rewrite.query()) ? question
                 : "本轮原话：" + question + "\n消解上下文后的问题：" + rewrite.query();
         messages.add(new UserMessage(current));
-        var spec = ChatClient.create(model).prompt(new Prompt(messages, options));
         Flux<StreamEvent> output = research ? stepEvents.concatWith(sourceEvent) : sourceEvent.concatWith(stepEvents);
-        Supplier<Flux<String>> contentFactory = () -> {
+        java.util.function.Function<PolicyModelRouter.Route, Flux<String>> contentFactory = route -> {
+            diagnostics.put("generationModel", route.id() == null ? "" : route.id());
+            var spec = ChatClient.create(route.model()).prompt(new Prompt(messages, route.options()));
             long[] maxUsage = new long[3];
             var usedRecorded = new AtomicBoolean();
             Runnable recordUsage = () -> {
@@ -432,7 +498,7 @@ public class PolicyApp {
                     .doOnError(error -> recordUsage.run())
                     .doOnCancel(recordUsage);
         };
-        return output.concatWith(streamGenerated(contentFactory, bundle.evidence(), diagnostics));
+        return output.concatWith(streamGenerated(new PolicyModelRouter.Route(model, options), contentFactory, bundle.evidence(), diagnostics));
     }
 
     /** 捕获流式响应中的真实 token 用量（同一次流内取最大值，避免每个 chunk 重复累加）。 */
@@ -463,26 +529,36 @@ public class PolicyApp {
     }
 
     /** 最终生成流：首块与流空闲超时保护；尚未向用户输出正文时在剩余预算内复用同一份证据重试一次。 */
-    private Flux<StreamEvent> streamGenerated(Supplier<Flux<String>> contentFactory,
+    private Flux<StreamEvent> streamGenerated(PolicyModelRouter.Route primary,
+                                              java.util.function.Function<PolicyModelRouter.Route, Flux<String>> contentFactory,
                                               List<PolicyEvidenceService.Evidence> evidence,
                                               Map<String, Object> diagnostics) {
         return Flux.defer(() -> {
             var userTextEmitted = new AtomicBoolean();
-            var attempts = new AtomicInteger();
-            return attemptGeneratedStream(contentFactory, evidence, userTextEmitted, diagnostics)
+            return attemptGeneratedStream(primary, contentFactory, evidence, userTextEmitted, diagnostics)
                     .onErrorResume(error -> {
-                        if (!(error instanceof GenerationTimeoutException timeout)) return Flux.error(error);
-                        if (userTextEmitted.get() || attempts.getAndIncrement() >= 1 || !withinGenerationBudget(diagnostics)) {
-                            return Flux.error(timeout);
+                        if (userTextEmitted.get()) {
+                            return Flux.error(error instanceof GenerationTimeoutException ? error
+                                    : new GenerationTimeoutException("STREAM_INTERRUPTED", error));
                         }
+                        if (!withinGenerationBudget(diagnostics)) return Flux.error(error);
+                        var standby = modelRouter == null || !Boolean.TRUE.equals(diagnostics.get("allowModelFallback")) ? null
+                                : modelRouter.standby(PolicyModelRouter.Stage.ANSWER, primary, error);
+                        if (standby == null && !(error instanceof GenerationTimeoutException)) return Flux.error(error);
                         diagnostics.put("generationRetried", true);
-                        diagnostics.put("firstFailureReason", timeout.reason());
-                        return attemptGeneratedStream(contentFactory, evidence, userTextEmitted, diagnostics);
+                        diagnostics.put("firstFailureReason", error instanceof GenerationTimeoutException timeout
+                                ? timeout.reason() : error.getClass().getSimpleName());
+                        if (standby != null) diagnostics.put("generationFallback", true);
+                        return attemptGeneratedStream(standby == null ? primary : standby, contentFactory, evidence,
+                                userTextEmitted, diagnostics).onErrorMap(errorAfterRetry ->
+                                userTextEmitted.get() && !(errorAfterRetry instanceof GenerationTimeoutException)
+                                        ? new GenerationTimeoutException("STREAM_INTERRUPTED", errorAfterRetry) : errorAfterRetry);
                     });
         });
     }
 
-    private Flux<StreamEvent> attemptGeneratedStream(Supplier<Flux<String>> contentFactory,
+    private Flux<StreamEvent> attemptGeneratedStream(PolicyModelRouter.Route route,
+                                                     java.util.function.Function<PolicyModelRouter.Route, Flux<String>> contentFactory,
                                                      List<PolicyEvidenceService.Evidence> evidence,
                                                      AtomicBoolean userTextEmitted,
                                                      Map<String, Object> diagnostics) {
@@ -491,7 +567,7 @@ public class PolicyApp {
             var receivedAny = new AtomicBoolean();
             var firstUserText = new AtomicBoolean();
             // 超时放在过滤空块之前：上游仍有增量（包括模型推理阶段的空文本块）就算存活，避免误判首块超时。
-            Flux<String> raw = contentFactory.get()
+            Supplier<Flux<String>> guardedSource = () -> contentFactory.apply(route)
                     .timeout(Mono.delay(Duration.ofMillis(Math.max(1L, generationFirstChunkTimeoutMs))),
                             item -> Mono.delay(Duration.ofMillis(Math.max(1L, generationIdleTimeoutMs))))
                     .filter(chunk -> chunk != null && !chunk.isEmpty())
@@ -503,6 +579,7 @@ public class PolicyApp {
                     .doOnComplete(() -> diagnostics.put("modelStreamMs", elapsedMs(started)))
                     .onErrorMap(TimeoutException.class, error -> new GenerationTimeoutException(
                             receivedAny.get() ? "IDLE_TIMEOUT" : "FIRST_CHUNK_TIMEOUT", error));
+            Flux<String> raw = modelRouter == null ? guardedSource.get() : modelRouter.stream(route, guardedSource);
             return bufferedCitationStream(raw, evidence, () -> {
                 if (firstUserText.compareAndSet(false, true)) {
                     diagnostics.put("userFirstTextMs", elapsedMs(started));

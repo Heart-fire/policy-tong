@@ -1,20 +1,16 @@
 package io.github.heartfire.policytong.crawler;
 
-import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
 import io.github.heartfire.policytong.crawler.site.AdaptiveThrottle;
 import io.github.heartfire.policytong.crawler.site.CrawlMetricsContext;
 import io.github.heartfire.policytong.crawler.site.SiteAdapter;
 import io.github.heartfire.policytong.crawler.site.SiteFetchException;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalAdapter;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalConfig;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.HttpTransport;
-import io.github.heartfire.policytong.crawler.storage.LocalCrawlObjectStore;
+import io.github.heartfire.policytong.crawler.http.HttpTransport;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 错误分类、请求级指标与对账摘要的回归测试（不依赖数据库）。 */
 class CrawlObservabilityTest {
-    @TempDir Path root;
     private static final String LIST_URL = "https://banshi.beijing.gov.cn/subject/minshengfuwu/minshengfuwu.html";
     private static final String API_BASE = "https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/";
     private static final String GUIDE_URL =
@@ -86,7 +81,7 @@ class CrawlObservabilityTest {
         FakeTransport transport = new FakeTransport();
         transport.getBody = new byte[0];
         var adapter = adapter(transport);
-        var ex = assertThrows(SiteFetchException.class, () -> adapter.crawlGuide(guideItem(), "b1"));
+        var ex = assertThrows(SiteFetchException.class, () -> adapter.crawlGuide(guideItem()));
         assertEquals(SiteFetchException.ErrorType.EMPTY, ex.errorType());
     }
 
@@ -95,7 +90,7 @@ class CrawlObservabilityTest {
         FakeTransport transport = new FakeTransport();
         transport.getBody = "<html><body><script>var x = 1;</script></body></html>".getBytes(StandardCharsets.UTF_8);
         var adapter = adapter(transport);
-        var ex = assertThrows(SiteFetchException.class, () -> adapter.crawlGuide(guideItem(), "b1"));
+        var ex = assertThrows(SiteFetchException.class, () -> adapter.crawlGuide(guideItem()));
         assertEquals(SiteFetchException.ErrorType.PARSE, ex.errorType());
     }
 
@@ -120,8 +115,8 @@ class CrawlObservabilityTest {
         try {
             List<SiteAdapter.IndexItem> items = adapter.fetchIndex(10);
             assertEquals(1, items.size());
-            SiteAdapter.CrawledGuide crawled = adapter.crawlGuide(items.get(0), "batch-metrics");
-            assertNotNull(crawled.entry().markdown());
+            var crawled = adapter.crawlGuide(items.get(0));
+            assertNotNull(crawled.metadata().title());
             Map<String, Object> recon = CrawlMetricsContext.reconciliation();
             assertEquals(1, ((Number) recon.get("columnTotal")).intValue());
             assertEquals(1, ((Number) recon.get("filteredSubjects")).intValue());
@@ -155,11 +150,10 @@ class CrawlObservabilityTest {
         }
     }
 
-    private BjPersonalAdapter adapter(FakeTransport transport) throws IOException {
-        var store = new LocalCrawlObjectStore(root.resolve("store"));
+    private BjPersonalAdapter adapter(FakeTransport transport) {
         var config = new BjPersonalConfig(LIST_URL, API_BASE, Set.of("www.beijing.gov.cn", "banshi.beijing.gov.cn"),
                 List.of("就业"), 0, 0, 1_000);
-        return new BjPersonalAdapter(config, transport, new CrawlArtifacts(store));
+        return new BjPersonalAdapter(config, transport);
     }
 
     private static SiteAdapter.IndexItem guideItem() {

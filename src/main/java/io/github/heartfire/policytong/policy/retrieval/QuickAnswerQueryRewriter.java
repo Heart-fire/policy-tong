@@ -1,5 +1,7 @@
 package io.github.heartfire.policytong.policy.retrieval;
 
+import io.github.heartfire.policytong.policy.model.PolicyModelRouter;
+
 import com.alibaba.cloud.ai.dashscope.api.DashScopeResponseFormat;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -50,6 +52,12 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
     private final ChatModelRegistry models;
     private final String modelId;
     private final long timeoutMs;
+    private PolicyModelRouter modelRouter;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setModelRouter(PolicyModelRouter modelRouter) {
+        this.modelRouter = modelRouter;
+    }
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(8, 8, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(8), Thread.ofPlatform().daemon().name("quick-answer-rewrite-", 1).factory());
 
@@ -74,7 +82,7 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
         }
         public Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId, boolean smallTalk) {
             this(query, needsClarification, elapsedMs, status, modelId, smallTalk,
-                    PolicyQuestionScope.fromText(query), "", query, Set.of());
+                    PolicyQuestionScope.fromText(query), "", "", Set.of());
         }
         public Result(String query, boolean needsClarification, long elapsedMs, String status, String modelId,
                       boolean smallTalk, PolicyQuestionScope scope, String clarification, String publicSearchQuery) {
@@ -107,6 +115,20 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
 
     private Result call(String question, List<Message> history, long started) throws java.io.IOException {
         var resolved = models.resolve(modelId);
+        var primary = new PolicyModelRouter.Route(resolved.chatModel(), resolved.options(), resolved.id());
+        if (modelRouter == null) return call(question, history, started, primary);
+        try {
+            return modelRouter.call(primary, route -> call(question, history, started, route));
+        } catch (RuntimeException error) {
+            if (Thread.currentThread().isInterrupted()) throw error;
+            var standby = modelRouter.standby(PolicyModelRouter.Stage.REWRITE, primary, error);
+            if (standby == null) throw error;
+            return modelRouter.call(standby, route -> call(question, history, started, route));
+        }
+    }
+
+    private Result call(String question, List<Message> history, long started, PolicyModelRouter.Route resolved)
+            throws java.io.IOException {
         var options = resolved.options();
         if (options instanceof DashScopeChatOptions dashscope) {
             // qwen3.7-flash 的 DashScope 原生接口走多模态端点，仍只发送文本。
@@ -120,7 +142,7 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
                 "role", message.getMessageType().getValue(), "text", message.getText())).toList();
         String input = CorpusFiles.JSON.writeValueAsString(Map.of(
                 "history", turns, "question", QuickAnswerHistory.questionForRewrite(question)));
-        var response = resolved.chatModel().call(new Prompt(List.of(
+        var response = resolved.model().call(new Prompt(List.of(
                 new SystemMessage(PromptRegistry.text(PROMPT_ID)), new UserMessage(input)), options));
         if (response == null || response.getResult() == null) return fallback(question, started, "invalid_output");
         JsonNode output;
@@ -157,8 +179,8 @@ public final class QuickAnswerQueryRewriter implements AutoCloseable {
         if (publicQuery.length() > 300 || scope.regions().stream().anyMatch(region ->
                 !PolicyQuestionScope.mentioned(output.path("publicSearchQuery").asText(""), region))) publicQuery = "";
         return new Result(query, needsClarification, (System.nanoTime() - started) / 1_000_000,
-                needsClarification || scope.unresolved() ? "clarification" : "ok", modelId, false, scope,
-                clarification(output.path("clarification"), scope.unresolved()), publicQuery.isEmpty() ? query : publicQuery,
+                needsClarification || scope.unresolved() ? "clarification" : "ok", resolved.id(), false, scope,
+                clarification(output.path("clarification"), scope.unresolved()), publicQuery,
                 parseIntents(output));
     }
 

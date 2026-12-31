@@ -15,8 +15,10 @@ import io.github.heartfire.policytong.crawler.storage.CrawlObjectStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -44,20 +46,23 @@ public class CrawlPipeline {
     private final CrawlObjectStore store;
     private final ObjectMapper mapper;
     private final ChangeDetector changeDetector;
-    private final VectorTriggerService vectorTrigger;
     private final CaptureManifestRepository manifestRepository;
+    private final GuideCaptureService guideCapture;
+    private final TransactionTemplate transactions;
 
     public CrawlPipeline(CrawlRunService service, SiteAdapterRegistry registry, CrawlManifestWriter manifestWriter,
                          CrawlObjectStore store, ObjectMapper mapper,
-                         VectorTriggerService vectorTrigger, CaptureManifestRepository manifestRepository) {
+                         CaptureManifestRepository manifestRepository,
+                         GuideCaptureService guideCapture, TransactionTemplate transactions) {
         this.service = service;
         this.registry = registry;
         this.manifestWriter = manifestWriter;
         this.store = store;
         this.mapper = mapper;
         this.changeDetector = new ChangeDetector(mapper);
-        this.vectorTrigger = vectorTrigger;
         this.manifestRepository = manifestRepository;
+        this.guideCapture = guideCapture;
+        this.transactions = transactions;
     }
 
     public CrawlResult run(CrawlRunService.StartRunRequest request) throws IOException {
@@ -152,15 +157,11 @@ public class CrawlPipeline {
                 try {
                     var item = new SiteAdapter.IndexItem(index.title(), index.url(), index.externalId(),
                             index.itemId(), index.itemMd5(), index.category());
-                    SiteAdapter.CrawledGuide crawled = adapter.crawlGuide(item, run.batchId());
-                    CrawlModels.Guide savedGuide = persistGuide(run, index, crawled, adapter);
-                    processAttachments(run, savedGuide, crawled, index, adapter);
-                    String changeType = classifyChange(run, savedGuide);
-                    attachments += crawled.attachments().size();
-                    service.markIndexStatus(index.id(), "GUIDE_DONE", null);
+                    int storedAttachments = captureGuide(run, index, item, adapter);
+                    attachments += storedAttachments;
                     success++;
-                    log.info("【GUIDE完成】item={} title={} 附件={} 变更={} 成功={} 失败={}", index.externalId(),
-                            index.title(), crawled.attachments().size(), changeType, success, failed);
+                    log.info("【GUIDE完成】item={} title={} 附件={} 成功={} 失败={}", index.externalId(),
+                            index.title(), storedAttachments, success, failed);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     service.markIndexStatus(index.id(), "FAILED", "INTERRUPTED");
@@ -278,11 +279,31 @@ public class CrawlPipeline {
         }
     }
 
+    private int captureGuide(CrawlModels.Run run, CrawlModels.Index index, SiteAdapter.IndexItem item,
+                             SiteAdapter adapter) throws IOException, InterruptedException {
+        var existing = service.findGuideByRunAndItemMd5(run.id(), index.itemMd5()).orElse(null);
+        var captured = existing == null ? guideCapture.capture(adapter, item, run.batchId()) : null;
+        try {
+            return transactions.execute(status -> {
+                try {
+                    var guide = existing == null ? persistGuide(run, index, captured.entry(), adapter) : existing;
+                    var links = readLinks(guide.attachmentInfoJson());
+                    var errors = captured == null ? Map.<String, String>of() : captured.attachmentErrors();
+                    persistAttachments(run, guide, links, errors, index);
+                    classifyChange(run, guide);
+                    service.markIndexStatus(index.id(), "GUIDE_DONE", null);
+                    return links.size();
+                } catch (IOException error) {
+                    throw new UncheckedIOException(error);
+                }
+            });
+        } catch (UncheckedIOException error) {
+            throw error.getCause();
+        }
+    }
+
     private CrawlModels.Guide persistGuide(CrawlModels.Run run, CrawlModels.Index index,
-                                           SiteAdapter.CrawledGuide crawled, SiteAdapter adapter) throws IOException {
-        var existing = service.findGuideByRunAndItemMd5(run.id(), index.itemMd5());
-        if (existing.isPresent()) return existing.orElseThrow();
-        var entry = crawled.entry();
+                                           CaptureManifestV2.Entry entry, SiteAdapter adapter) throws IOException {
         OffsetDateTime now = OffsetDateTime.now();
         var guide = new CrawlModels.Guide(null, run.id(), adapter.siteCode(),
                 adapter.sourceId(), index.itemId(), index.itemMd5(), index.externalId(),
@@ -325,24 +346,31 @@ public class CrawlPipeline {
         return changeType;
     }
 
-    private void processAttachments(CrawlModels.Run run, CrawlModels.Guide guide,
-                                    SiteAdapter.CrawledGuide crawled, CrawlModels.Index index, SiteAdapter adapter) {
-        if (!service.listAttachments(guide.id()).isEmpty()) return;
-        for (var processed : crawled.attachments()) {
-            var saved = service.addAttachment(run.id(), guide.id(), adapter.siteCode(),
-                    processed.attachmentId(), processed.placeholder(), processed.anchorText(), processed.url(),
-                    processed.finalUrl(), processed.relationHint());
-            if ("success".equals(processed.status())) {
-                service.markAttachmentSuccess(saved.id(), processed.rawKey(), processed.rawSha256(),
-                        processed.rawBytes() == null ? 0 : processed.rawBytes(), processed.contentType(),
-                        processed.downloadedAt());
+    private void persistAttachments(CrawlModels.Run run, CrawlModels.Guide guide, List<CaptureManifestV2.Link> links,
+                                    Map<String, String> errors, CrawlModels.Index index) throws IOException {
+        Map<String, CrawlModels.Attachment> savedById = new LinkedHashMap<>();
+        for (var saved : service.listAttachments(guide.id())) {
+            savedById.put(saved.attachmentId(), saved);
+        }
+        for (var link : links) {
+            if (!"success".equals(link.download_status()) && !"failed".equals(link.download_status())) continue;
+            var saved = savedById.get(link.attachment_id());
+            if (saved != null && !"PENDING".equals(saved.downloadStatus())) continue;
+            if (saved == null) {
+                saved = service.addAttachment(run.id(), guide.id(), guide.siteCode(), link.attachment_id(),
+                        link.placeholder(), link.anchor_text(), link.url(), link.final_url(), link.relation_hint());
+                savedById.put(link.attachment_id(), saved);
+            }
+            if ("success".equals(link.download_status())) {
+                service.markAttachmentSuccess(saved.id(), link.raw_path(), link.raw_sha256(),
+                        link.raw_bytes() == null ? 0 : link.raw_bytes(), link.content_type(),
+                        link.downloaded_at() == null ? null : OffsetDateTime.parse(link.downloaded_at()));
             } else {
-                service.markAttachmentFailed(saved.id(), 3, processed.errorMessage());
-                service.addError(run.id(), adapter.siteCode(), "ATTACHMENT", index.itemMd5(),
-                        processed.url(), "ATTACHMENT_FAILED",
-                        processed.errorType() == null ? "NETWORK" : processed.errorType(),
-                        processed.errorMessage() == null ? "附件下载失败" : processed.errorMessage(),
-                        "{\"attachmentId\":\"" + processed.attachmentId() + "\"}");
+                service.markAttachmentFailed(saved.id(), 3, link.error_message());
+                service.addError(run.id(), guide.siteCode(), "ATTACHMENT", index.itemMd5(),
+                        link.url(), "ATTACHMENT_FAILED", errors.getOrDefault(link.attachment_id(), "NETWORK"),
+                        link.error_message() == null ? "附件下载失败" : link.error_message(),
+                        mapper.writeValueAsString(Map.of("attachmentId", link.attachment_id())));
             }
         }
     }

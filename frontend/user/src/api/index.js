@@ -1,5 +1,4 @@
 import axios from 'axios'
-import { openPreparationStream } from './preparation-stream'
 
 // 根据环境变量设置 API 基础 URL
 const API_BASE_URL =
@@ -80,8 +79,8 @@ export const setSelectedKbIds = (ids) => {
 }
 
 // 政策问答 SSE 流式对话
-export const chatWithPolicyApp = (message, chatId, model) => {
-  const params = { message, chatId }
+export const chatWithPolicyApp = (message, chatId, model, enableWebSearch = false) => {
+  const params = { message, chatId, enableWebSearch }
   if (model) params.model = model
   const kbIds = getSelectedKbIds()
   if (kbIds.length) params.kbIds = kbIds.join(',')
@@ -89,13 +88,13 @@ export const chatWithPolicyApp = (message, chatId, model) => {
 }
 
 // 信息采集研究员 Agent SSE 流式
-export const chatWithResearchAgent = (message, model, conversationId) => {
+export const chatWithResearchAgent = (message, model, conversationId, enableWebSearch = false) => {
   let chatId = conversationId || sessionStorage.getItem('researchChatId')
   if (!chatId) {
     chatId = crypto.randomUUID()
     sessionStorage.setItem('researchChatId', chatId)
   }
-  const params = { message, chatId }
+  const params = { message, chatId, enableWebSearch }
   if (model) params.model = model
   const kbIds = getSelectedKbIds()
   if (kbIds.length) params.kbIds = kbIds.join(',')
@@ -113,37 +112,6 @@ export const chatWithWriting = (message, model, conversationId, writingType) => 
   if (model) params.model = model
   if (writingType) params.writingType = writingType
   return connectSSE('/ai/writing/chat/sse', params)
-}
-
-// 超级智能体 SSE 流式
-export const chatWithManus = (message) => {
-  return connectSSE('/ai/manus/chat', { message })
-}
-
-// 准备清单只接受服务端草稿，确认时不重新上传清单内容。
-export const openPreparationWorkspace = () =>
-  request.get('/ai/preparation/workspace').then((r) => r.data)
-export const listPreparationTasks = () =>
-  request.get('/ai/preparation/tasks').then((r) => r.data)
-export const getPreparationDraft = (id) =>
-  request.get(`/ai/preparation/drafts/${id}`).then((r) => r.data)
-export const confirmPreparation = (id, command) =>
-  request
-    .post(`/ai/preparation/drafts/${id}/confirm`, command, {
-      headers: { 'X-Policy-Request': '1' }
-    })
-    .then((r) => r.data)
-export const updatePreparationProgress = (id, command) =>
-  request
-    .patch(`/ai/preparation/tasks/${id}/progress`, command, {
-      headers: { 'X-Policy-Request': '1' }
-    })
-    .then((r) => r.data)
-export const generatePreparation = (input, model) => {
-  return openPreparationStream(`${API_BASE_URL}/ai/preparation/drafts/stream`, {
-    input,
-    model
-  })
 }
 
 // 账号登录（HttpOnly 会话 Cookie，由浏览器自动携带）
@@ -394,7 +362,6 @@ export default {
   chatWithPolicyApp,
   chatWithResearchAgent,
   chatWithWriting,
-  chatWithManus,
   getPersistentChatId,
   getSelectedKbIds,
   setSelectedKbIds,

@@ -1,9 +1,7 @@
 package io.github.heartfire.policytong.crawler.config;
 
-import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalAdapter;
 import io.github.heartfire.policytong.crawler.site.bjpersonal.BjPersonalConfig;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.JdkHttpTransport;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -21,23 +19,27 @@ public class BjPersonalConfiguration {
             @Value("${crawler.bjpersonal.api-base-url:https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/}") String apiBaseUrl,
             @Value("${crawler.bjpersonal.allowed-hosts:banshi.beijing.gov.cn,www.beijing.gov.cn}") String allowedHosts,
             @Value("${crawler.bjpersonal.categories:就业}") String categories,
+            @Value("${crawler.bjpersonal.district-codes:110108000000}") String districtCodes,
             @Value("${crawler.bjpersonal.interval-min-ms:200}") long intervalMinMs,
             @Value("${crawler.bjpersonal.interval-max-ms:500}") long intervalMaxMs,
-            @Value("${crawler.bjpersonal.timeout-ms:60000}") long timeoutMs) {
+            @Value("${crawler.bjpersonal.timeout-ms:60000}") long timeoutMs,
+            @Value("${crawler.bjpersonal.max-attachments-per-page:20}") int maxAttachmentsPerPage,
+            @Value("${crawler.bjpersonal.max-attachment-bytes:100000000}") long maxAttachmentBytes) {
         LinkedHashSet<String> hosts = new LinkedHashSet<>();
         for (String host : allowedHosts.split(",")) {
             if (!host.isBlank()) hosts.add(host.trim().toLowerCase(java.util.Locale.ROOT));
         }
         List<String> cats = Arrays.stream(categories.split("[,，]"))
                 .map(String::trim).filter(s -> !s.isEmpty()).toList();
-        return new BjPersonalConfig(listUrl, apiBaseUrl, hosts, cats, intervalMinMs, intervalMaxMs, timeoutMs);
+        List<String> districts = Arrays.stream(districtCodes.split("[,，]"))
+                .map(String::trim).filter(s -> !s.isEmpty()).toList();
+        return new BjPersonalConfig(listUrl, apiBaseUrl, hosts, cats, districts, intervalMinMs, intervalMaxMs, timeoutMs,
+                maxAttachmentsPerPage, maxAttachmentBytes);
     }
 
     @Bean
-    BjPersonalAdapter bjPersonalAdapter(BjPersonalConfig config, CrawlResourceSettings resourceSettings,
-                                        CrawlArtifacts artifacts) {
-        JdkHttpTransport transport = new JdkHttpTransport(config.allowedHosts(), config.timeoutMs(),
-                resourceSettings::requestIntervalMs, resourceSettings::requestIntervalMs);
-        return new BjPersonalAdapter(config, transport, artifacts);
+    BjPersonalAdapter bjPersonalAdapter(BjPersonalConfig config, CrawlHttpTransportFactory transports) {
+        var transport = transports.create(config.allowedHosts(), config.timeoutMs());
+        return new BjPersonalAdapter(config, transport);
     }
 }

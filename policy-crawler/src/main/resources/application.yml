@@ -4,7 +4,7 @@ spring:
   datasource:
     url: ${POLICY_CRAWL_JDBC_URL:jdbc:postgresql://127.0.0.1:55432/policy_crawl}
     username: ${POLICY_CRAWL_DB_USER:policy_dev}
-    password: ${POLICY_CRAWL_DB_PASSWORD:policy_local_dev}
+    password: ${POLICY_CRAWL_DB_PASSWORD:${POSTGRES_PASSWORD:}}
     driver-class-name: org.postgresql.Driver
   flyway:
     enabled: true
@@ -26,12 +26,13 @@ policy:
     base-url: ${POLICY_AGENT_BASE_URL:http://127.0.0.1:8123/api}
     internal-token: ${POLICY_INTERNAL_TOKEN:}
 crawler:
+  default-site: ${POLICY_CRAWL_DEFAULT_SITE:bjpolicy}
   storage:
     location: ${POLICY_CRAWL_STORAGE:minio://policy-corpus/corpus}
     minio:
       endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9000}
-      access-key: ${MINIO_ACCESS_KEY:policy_minio}
-      secret-key: ${MINIO_SECRET_KEY:policy_minio_dev}
+      access-key: ${MINIO_ACCESS_KEY:${MINIO_ROOT_USER:}}
+      secret-key: ${MINIO_SECRET_KEY:${MINIO_ROOT_PASSWORD:}}
   bjpolicy:
     list-url: ${BJ_POLICY_LIST_URL:https://www.beijing.gov.cn/zhengce/ztfl/list}
     allowed-host: ${BJ_POLICY_ALLOWED_HOST:www.beijing.gov.cn}
@@ -39,15 +40,19 @@ crawler:
     interval-max-ms: ${BJ_POLICY_INTERVAL_MAX_MS:500}
     timeout-ms: ${BJ_POLICY_TIMEOUT_MS:60000}
     max-attachments-per-page: ${BJ_POLICY_MAX_ATTACHMENTS:20}
-    max-attachment-bytes: ${BJ_POLICY_MAX_ATTACHMENT_BYTES:20000000}
+    max-attachment-bytes: ${BJ_POLICY_MAX_ATTACHMENT_BYTES:100000000}
   bjpersonal:
     list-url: ${BJ_PERSONAL_LIST_URL:https://banshi.beijing.gov.cn/subject/minshengfuwu/minshengfuwu.html}
     api-base-url: ${BJ_PERSONAL_API_BASE_URL:https://www.beijing.gov.cn/so/bjzwfw_window/seek-app-api/}
     allowed-hosts: ${BJ_PERSONAL_ALLOWED_HOSTS:banshi.beijing.gov.cn,www.beijing.gov.cn}
     categories: ${BJ_PERSONAL_CATEGORIES:就业}
+    # 区划白名单（12位区划编码，逗号分隔）；默认只抓海淀区 110108000000
+    district-codes: ${BJ_PERSONAL_DISTRICT_CODES:110108000000}
     interval-min-ms: ${BJ_PERSONAL_INTERVAL_MIN_MS:200}
     interval-max-ms: ${BJ_PERSONAL_INTERVAL_MAX_MS:500}
     timeout-ms: ${BJ_PERSONAL_TIMEOUT_MS:60000}
+    max-attachments-per-page: ${BJ_PERSONAL_MAX_ATTACHMENTS:20}
+    max-attachment-bytes: ${BJ_PERSONAL_MAX_ATTACHMENT_BYTES:100000000}
 logging:
   level:
     root: INFO

@@ -20,6 +20,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -110,38 +112,76 @@ public class CorpusPipelineService {
     // ── 查询 ─────────────────────────────────────────────────────────────
 
     /** 站点管道汇总：文档/片段/向量/附件计数 + 最近解析与向量任务。 */
-    public Map<String, Object> sitePipeline(String siteCode) {
+    public Map<String, Object> sitePipeline(String siteCode, String sourceId) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("siteCode", siteCode);
-        result.put("sourceId", SOURCE_ID);
-        result.put("downloadedDocuments", count("SELECT count(*) FROM policy_corpus.t_source_capture WHERE source_id=?", SOURCE_ID));
+        result.put("sourceId", sourceId);
+        result.put("downloadedDocuments", count("SELECT count(*) FROM policy_corpus.t_source_capture WHERE source_id=?", sourceId));
         result.put("parsedDocuments", count("""
                 SELECT count(DISTINCT s.version_id) FROM policy_corpus.t_source_capture s
                 WHERE s.source_id=? AND s.version_id IS NOT NULL
-                """, SOURCE_ID));
+                """, sourceId));
         result.put("parsedPendingIndex", count("""
                 SELECT count(DISTINCT s.version_id) FROM policy_corpus.t_source_capture s
                 WHERE s.source_id=? AND s.version_id IS NOT NULL AND s.status <> 'INDEXED'
-                """, SOURCE_ID));
+                """, sourceId));
         result.put("indexedDocuments", count("""
                 SELECT count(*) FROM policy_corpus.t_document_index i
                 JOIN policy_corpus.t_policy_document d ON d.id=i.document_id WHERE d.source_id=?
-                """, SOURCE_ID));
-        result.put("documents", count("SELECT count(*) FROM policy_corpus.t_policy_document WHERE source_id=?", SOURCE_ID));
-        result.put("chunks", count("SELECT count(*) FROM policy_corpus.t_policy_chunk"));
-        result.put("embeddings", count("SELECT count(*) FROM policy_corpus.t_policy_embedding"));
-        result.put("attachments", count("SELECT count(*) FROM policy_corpus.t_policy_attachment"));
+                """, sourceId));
+        result.put("documents", count("SELECT count(*) FROM policy_corpus.t_policy_document WHERE source_id=?", sourceId));
+        result.put("chunks", count("""
+                SELECT count(*) FROM policy_corpus.t_policy_chunk c
+                JOIN policy_corpus.t_policy_version v ON v.id=c.version_id
+                JOIN policy_corpus.t_policy_document d ON d.id=v.document_id WHERE d.source_id=?
+                """, sourceId));
+        result.put("embeddings", count("""
+                SELECT count(*) FROM policy_corpus.t_policy_embedding e
+                JOIN policy_corpus.t_policy_version v ON v.id=e.version_id
+                JOIN policy_corpus.t_policy_document d ON d.id=v.document_id WHERE d.source_id=?
+                """, sourceId));
+        result.put("attachments", count("SELECT count(*) FROM policy_corpus.t_policy_attachment WHERE source_id=?", sourceId));
         Map<String, Long> attachmentStatus = new LinkedHashMap<>();
         try {
-            jdbc.query("SELECT status, count(*) AS c FROM policy_corpus.t_policy_attachment GROUP BY status", rs -> {
+            jdbc.query("SELECT status, count(*) AS c FROM policy_corpus.t_policy_attachment WHERE source_id=? GROUP BY status", rs -> {
                 attachmentStatus.put(rs.getString("status"), rs.getLong("c"));
-            });
+            }, sourceId);
         } catch (RuntimeException ignored) { }
         result.put("attachmentStatus", attachmentStatus);
         result.put("latestParseJob", latestJob(siteCode, "PARSE"));
         result.put("latestVectorJob", latestJob(siteCode, "VECTOR"));
         result.put("activeJob", activeJob(siteCode));
         return result;
+    }
+
+    public Map<String, Object> batchPipeline(String siteCode, String batchId) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("parse", null);
+        result.put("vector", null);
+        jdbc.query("""
+                SELECT DISTINCT ON (stage) * FROM policy_ingestion.t_corpus_pipeline_job
+                WHERE site_code=? AND batch_id=?
+                ORDER BY stage, created_at DESC, id DESC
+                """, (RowCallbackHandler) row -> {
+            result.put("PARSE".equals(row.getString("stage")) ? "parse" : "vector", jobView(row));
+        }, siteCode, batchId);
+        return result;
+    }
+
+    public Map<String, Map<String, String>> batchStatuses(String siteCode, List<String> batchIds) {
+        if (batchIds.isEmpty()) return Map.of();
+        Map<String, Map<String, String>> statuses = new HashMap<>();
+        var namedJdbc = new NamedParameterJdbcTemplate(jdbc);
+        namedJdbc.query("""
+                SELECT DISTINCT ON (batch_id, stage) batch_id, stage, status
+                FROM policy_ingestion.t_corpus_pipeline_job
+                WHERE site_code=:site AND batch_id IN (:batches)
+                ORDER BY batch_id, stage, created_at DESC, id DESC
+                """, Map.of("site", siteCode, "batches", batchIds), row -> {
+            statuses.computeIfAbsent(row.getString("batch_id"), ignored -> new HashMap<>())
+                    .put(row.getString("stage"), row.getString("status"));
+        });
+        return statuses;
     }
 
     public Map<String, Object> job(UUID jobId) {
@@ -159,10 +199,14 @@ public class CorpusPipelineService {
     public Map<String, Object> startParse(String siteCode, String batchId) {
         ensureNoActiveJob(siteCode);
         JsonNode batch = resolveBatch(siteCode, batchId);
+        return startBatchParse(siteCode, batch, sourceIdForSite(siteCode));
+    }
+
+    private Map<String, Object> startBatchParse(String siteCode, JsonNode batch, String sourceId) {
         long runId = batch.path("id").asLong();
         String resolvedBatchId = batch.path("batchId").asText();
-        UUID jobId = createJob(siteCode, resolvedBatchId, runId, "PARSE");
-        executor.submit(() -> runParseJob(jobId, siteCode, runId, resolvedBatchId, true));
+        UUID jobId = createJob(siteCode, sourceId, resolvedBatchId, runId, "PARSE");
+        executor.submit(() -> runParseJob(jobId, siteCode, sourceId, runId, resolvedBatchId, true));
         return job(jobId);
     }
 
@@ -176,10 +220,34 @@ public class CorpusPipelineService {
             runId = batch.path("id").asLong();
             resolved = batch.path("batchId").asText();
         }
-        UUID jobId = createJob(siteCode, resolved, runId, "VECTOR");
-        final String batchFilter = resolved;
-        final Long run = runId;
-        executor.submit(() -> runVectorJob(jobId, siteCode, batchFilter, run));
+        return startBatchVector(siteCode, sourceIdForSite(siteCode), resolved, runId);
+    }
+
+    public synchronized Map<String, Object> startBatchStage(String siteCode, long runId, boolean parse) {
+        ensureNoActiveJob(siteCode);
+        var batch = collector.batch(siteCode, runId);
+        var siteBatches = collector.batches(siteCode, 1, 0);
+        var latest = siteBatches.path("items").path(0);
+        if (List.of("PENDING", "RUNNING").contains(latest.path("status").asText())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "请等待该站点抓取结束后再开始处理");
+        }
+        if (!List.of("SUCCESS", "PARTIAL", "STOPPED").contains(batch.path("status").asText())
+                || batch.path("successCount").asInt() == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该批次暂无可处理的抓取内容");
+        }
+        String sourceId = siteBatches.path("site").path("sourceId").asText("");
+        if (sourceId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "站点缺少数据源标识");
+        return parse ? startBatchParse(siteCode, batch, sourceId)
+                : startBatchVector(siteCode, sourceId, batch.path("batchId").asText(), runId);
+    }
+
+    private String sourceIdForSite(String siteCode) {
+        return collector.batches(siteCode, 1, 0).path("site").path("sourceId").asText(SOURCE_ID);
+    }
+
+    private Map<String, Object> startBatchVector(String siteCode, String sourceId, String batchId, Long runId) {
+        UUID jobId = createJob(siteCode, sourceId, batchId, runId, "VECTOR");
+        executor.submit(() -> runVectorJob(jobId, sourceId, batchId));
         return job(jobId);
     }
 
@@ -236,13 +304,13 @@ public class CorpusPipelineService {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "暂无可解析的已完成抓取批次");
     }
 
-    private UUID createJob(String siteCode, String batchId, Long runId, String stage) {
+    private UUID createJob(String siteCode, String sourceId, String batchId, Long runId, String stage) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO policy_ingestion.t_corpus_pipeline_job
                   (id, site_code, source_id, batch_id, crawl_run_id, stage, status)
                 VALUES (?,?,?,?,?,?, 'PENDING')
-                """, id, siteCode, SOURCE_ID, batchId, runId, stage);
+                """, id, siteCode, sourceId, batchId, runId, stage);
         return id;
     }
 
@@ -250,7 +318,7 @@ public class CorpusPipelineService {
 
     private record ManifestItem(String externalId, String changeType, JsonNode entry) { }
 
-    private void runParseJob(UUID jobId, String siteCode, long runId, String batchId, boolean chainVector) {
+    private void runParseJob(UUID jobId, String siteCode, String sourceId, long runId, String batchId, boolean chainVector) {
         markRunning(jobId);
         int processed = 0;
         int failed = 0;
@@ -258,7 +326,7 @@ public class CorpusPipelineService {
         List<String> errors = new ArrayList<>();
         try {
             ObjectStore store = ObjectStores.fromLocation(corpusLocation);
-            List<ManifestItem> targets = loadTargets(store, runId, batchId);
+            List<ManifestItem> targets = loadTargets(store, sourceId, runId, batchId);
             updateJobTotal(jobId, targets.size());
             for (ManifestItem item : targets) {
                 if (stopRequested(jobId)) { stopped = true; break; }
@@ -281,8 +349,8 @@ public class CorpusPipelineService {
             finishJob(jobId, status, processed, failed, buildMessage(status, processed, failed, errors));
             log.info("【解析结束】job={} batch={} status={} 成功={} 失败={}", jobId, batchId, status, processed, failed);
             if (chainVector && !stopped && processed > 0) {
-                UUID vectorJob = createJob(siteCode, batchId, runId, "VECTOR");
-                runVectorJob(vectorJob, siteCode, batchId, runId);
+                UUID vectorJob = createJob(siteCode, sourceId, batchId, runId, "VECTOR");
+                runVectorJob(vectorJob, sourceId, batchId);
             }
         } catch (Exception e) {
             log.warn("【解析任务异常】job={} 错误={}", jobId, e.getMessage());
@@ -290,7 +358,7 @@ public class CorpusPipelineService {
         }
     }
 
-    private List<ManifestItem> loadTargets(ObjectStore store, long runId, String batchId) throws Exception {
+    private List<ManifestItem> loadTargets(ObjectStore store, String sourceId, long runId, String batchId) throws Exception {
         List<ManifestItem> result = new ArrayList<>();
         JsonNode manifest = null;
         try {
@@ -306,12 +374,12 @@ public class CorpusPipelineService {
                 JsonNode entry = row.path("entry");
                 if (entry.isTextual()) entry = mapper.readTree(entry.asText());
                 if (!entry.isObject()) continue;
-                result.add(new ManifestItem(row.path("externalId").asText(""), changeType, normalizeEntry(entry, batchId)));
+                result.add(new ManifestItem(row.path("externalId").asText(""), changeType, normalizeEntry(entry, sourceId, batchId)));
             }
             return result;
         }
         // 旧清单：capture/<source>/<batch>/manifest.jsonl + changes.json
-        String base = "capture/" + SOURCE_ID + "/" + batchId + "/";
+        String base = "capture/" + sourceId + "/" + batchId + "/";
         Map<String, String> changeTypes = new HashMap<>();
         try {
             JsonNode changes = mapper.readTree(store.get(base + "changes.json"));
@@ -326,14 +394,14 @@ public class CorpusPipelineService {
             String externalId = entry.path("external_id").asText("");
             String changeType = changeTypes.isEmpty() ? "NEW" : changeTypes.get(externalId);
             if (!"NEW".equals(changeType) && !"CHANGED".equals(changeType)) continue;
-            result.add(new ManifestItem(externalId, changeType, normalizeEntry(entry, batchId)));
+            result.add(new ManifestItem(externalId, changeType, normalizeEntry(entry, sourceId, batchId)));
         }
         return result;
     }
 
-    private JsonNode normalizeEntry(JsonNode entry, String batchId) {
+    private JsonNode normalizeEntry(JsonNode entry, String sourceId, String batchId) {
         ObjectNode copy = entry.deepCopy();
-        if (!copy.hasNonNull("source_id")) copy.put("source_id", SOURCE_ID);
+        if (!copy.hasNonNull("source_id")) copy.put("source_id", sourceId);
         if (!copy.hasNonNull("batch_id")) copy.put("batch_id", batchId);
         if (!copy.hasNonNull("fetched_at")) copy.put("fetched_at", OffsetDateTime.now().toString());
         if (!copy.hasNonNull("url")) copy.put("url", copy.path("final_url").asText(""));
@@ -372,7 +440,7 @@ public class CorpusPipelineService {
 
     private record VectorTarget(UUID documentId, UUID versionId) { }
 
-    private void runVectorJob(UUID jobId, String siteCode, String batchId, Long runId) {
+    private void runVectorJob(UUID jobId, String sourceId, String batchId) {
         markRunning(jobId);
         int processed = 0;
         int failed = 0;
@@ -381,7 +449,7 @@ public class CorpusPipelineService {
         try {
             EmbeddingModel model = embeddingModels.getIfAvailable();
             if (model == null) throw new IllegalStateException("主应用未配置 DashScope 嵌入模型，无法生成向量");
-            List<VectorTarget> targets = loadVectorTargets(batchId);
+            List<VectorTarget> targets = loadVectorTargets(sourceId, batchId);
             updateJobTotal(jobId, targets.size());
             for (VectorTarget target : targets) {
                 if (stopRequested(jobId)) { stopped = true; break; }
@@ -445,7 +513,7 @@ public class CorpusPipelineService {
         return value.substring(0, end);
     }
 
-    private List<VectorTarget> loadVectorTargets(String batchId) {
+    private List<VectorTarget> loadVectorTargets(String sourceId, String batchId) {
         Set<String> seen = new LinkedHashSet<>();
         List<VectorTarget> targets = new ArrayList<>();
         String htmlSql = """
@@ -454,7 +522,7 @@ public class CorpusPipelineService {
                 JOIN policy_corpus.t_policy_version v ON v.id = s.version_id
                 WHERE s.source_id = ? AND s.version_id IS NOT NULL AND s.status = 'PARSED'
                 """ + (batchId == null ? "" : " AND s.batch_id = ?") + " ORDER BY s.version_id, s.observed_at DESC";
-        Object[] htmlArgs = batchId == null ? new Object[]{SOURCE_ID} : new Object[]{SOURCE_ID, batchId};
+        Object[] htmlArgs = batchId == null ? new Object[]{sourceId} : new Object[]{sourceId, batchId};
         jdbc.query(htmlSql, rs -> {
             UUID versionId = rs.getObject("version_id", UUID.class);
             if (seen.add(versionId.toString()))
@@ -467,7 +535,7 @@ public class CorpusPipelineService {
                 JOIN policy_corpus.t_source_capture ps ON ps.id = pv.origin_capture_id
                 WHERE a.status = 'PARSED' AND a.version_id IS NOT NULL AND ps.source_id = ?
                 """ + (batchId == null ? "" : " AND ps.batch_id = ?") + " ORDER BY a.version_id";
-        Object[] attArgs = batchId == null ? new Object[]{SOURCE_ID} : new Object[]{SOURCE_ID, batchId};
+        Object[] attArgs = batchId == null ? new Object[]{sourceId} : new Object[]{sourceId, batchId};
         jdbc.query(attachmentSql, rs -> {
             UUID versionId = rs.getObject("version_id", UUID.class);
             if (seen.add(versionId.toString()))

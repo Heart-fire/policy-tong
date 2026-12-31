@@ -6,19 +6,27 @@ import io.github.heartfire.policytong.policy.agent.AgentTool;
 import io.github.heartfire.policytong.policy.agent.PolicyAgentEngine;
 import io.github.heartfire.policytong.policy.agent.ToolContext;
 import io.github.heartfire.policytong.policy.agent.ToolRegistry;
+import io.github.heartfire.policytong.policy.agent.ToolResult;
+import io.github.heartfire.policytong.policy.agent.tools.DeepSeekWebFetchTool;
 import io.github.heartfire.policytong.policy.agent.tools.SearchKnowledgeTool;
 import io.github.heartfire.policytong.policy.context.ContextBudget;
 import io.github.heartfire.policytong.policy.kb.KbScope;
+import io.github.heartfire.policytong.policy.model.PolicyModelRouter;
 import io.github.heartfire.policytong.policy.skill.Skill;
 import io.github.heartfire.policytong.policy.skill.SkillMatchContext;
 import io.github.heartfire.policytong.policy.skill.SkillMode;
 import io.github.heartfire.policytong.policy.skill.SkillRegistry;
 import io.github.heartfire.policytong.prompt.PromptRegistry;
+import io.github.heartfire.policytong.policy.document.CorpusFiles;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.ChatOptions;
+import org.springframework.ai.document.Document;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,6 +51,12 @@ public class PolicyResearchService {
     private final ToolRegistry registry;
     private final PolicyAgentEngine engine;
     private final SkillRegistry skillRegistry;
+    private PolicyModelRouter modelRouter;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setModelRouter(PolicyModelRouter modelRouter) {
+        this.modelRouter = modelRouter;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public PolicyResearchService(PolicyEvidenceService evidenceService, List<AgentTool> tools,
@@ -83,6 +97,60 @@ public class PolicyResearchService {
         return merged.size() == narrowed.all().size() ? narrowed : new ToolRegistry(merged);
     }
 
+    public Flux<Update> quickAnswerWithWeb(String question, QuickAnswerQueryRewriter.Result rewrite,
+                                           LocalDate asOf, KbScope scope) {
+        return Flux.defer(() -> {
+            long started = System.nanoTime();
+            var matched = skillRegistry.match(SkillMatchContext.of(SkillMode.QA, rewrite.scope(), rewrite.query(), rewrite.intents()));
+            var context = new ToolContext(scope, asOf, rewrite.query(), rewrite.scope().singleRegion(),
+                    rewrite.scope(), skillRegistry.coveredRegions(matched));
+            var step = AgentStep.running(3, AgentStep.TOOL, "web_search", "搜索公开政策", "");
+            var local = Mono.fromCallable(() -> evidenceService.canSearch(scope, rewrite.scope(), rewrite.query(),
+                    SkillMode.QA, skillRegistry) ? evidenceService.quickAnswerCandidates(question, rewrite, scope, skillRegistry)
+                    : new PolicyEvidenceService.SearchResult(rewrite.query(), List.of(), Map.of("policySourceRoute", "web")))
+                    .subscribeOn(Schedulers.boundedElastic());
+            var web = Mono.fromCallable(() -> quickWeb(context, rewrite.publicSearchQuery()))
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .timeout(Duration.ofSeconds(8))
+                    .onErrorReturn(ToolResult.fail("公开搜索暂不可用"));
+            return Flux.<Update>just(new Trace(step)).concatWith(Mono.zip(local, web).flatMapMany(pair -> {
+                var result = pair.getT2();
+                var verified = result.documents().stream().filter(PolicyResearchService::verifiedWebEvidence).toList();
+                long elapsed = (System.nanoTime() - started) / 1_000_000;
+                var completed = result.success()
+                        ? step.completed(verified.isEmpty() ? "未找到可引用的官方原文" : "已取得官方原文", elapsed)
+                        : step.failed("公开搜索暂不可用，本次使用已取得的资料", elapsed);
+                var details = new LinkedHashMap<>(pair.getT1().diagnostics());
+                details.put("webSearchStatus", result.success()
+                        ? verified.isEmpty() ? "no_evidence" : "evidence" : "failed");
+                var combined = new PolicyEvidenceService.SearchResult(rewrite.query(), pair.getT1().documents(), details);
+                var bundle = evidenceService.finishQuickAnswer(question, rewrite, asOf, scope, combined, verified, started);
+                return Flux.just(new Trace(completed), new Result(bundle));
+            }));
+        });
+    }
+
+    private ToolResult quickWeb(ToolContext context, String publicQuery) throws Exception {
+        var search = registry.get("web_search");
+        if (search == null) return ToolResult.fail("公开搜索不可用");
+        var arguments = CorpusFiles.JSON.createObjectNode().put("query", publicQuery).put("count", 3).put("needContent", true);
+        var found = search.execute(context, arguments);
+        var fetch = registry.get("web_fetch");
+        if (!found.success() || found.documents().stream().anyMatch(PolicyResearchService::verifiedWebEvidence) || fetch == null
+                || !(found.details().get("items") instanceof List<?> items)) return found;
+        for (Object item : items) {
+            if (item instanceof Map<?, ?> row && row.get("url") instanceof String url && DeepSeekWebFetchTool.officialUrl(url)) {
+                return fetch.execute(context, CorpusFiles.JSON.createObjectNode().put("url", url));
+            }
+        }
+        return found;
+    }
+
+    private static boolean verifiedWebEvidence(Document document) {
+        return Boolean.TRUE.equals(document.getMetadata().get("web_body"))
+                && DeepSeekWebFetchTool.officialUrl(String.valueOf(document.getMetadata().get("source_url")));
+    }
+
     /** 本地测试/无 Spring 场景：仅注册知识库检索工具。 */
     public static PolicyResearchService local(PolicyEvidenceService evidenceService) {
         return new PolicyResearchService(evidenceService, List.of(new SearchKnowledgeTool(evidenceService)),
@@ -108,6 +176,19 @@ public class PolicyResearchService {
     public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
                                     ChatModel model, ChatOptions options, KbScope scope, PolicyQuestionScope policyScope,
                                     String publicQuery, Set<String> intents) {
+        return investigate(question, currentQuestion, asOf, model, options, scope, policyScope, publicQuery, intents, false);
+    }
+
+    public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
+                                    ChatModel model, ChatOptions options, KbScope scope, PolicyQuestionScope policyScope,
+                                    String publicQuery, Set<String> intents, boolean enableWebSearch) {
+        return investigate(question, currentQuestion, asOf, model, options, scope, policyScope, publicQuery,
+                intents, enableWebSearch, true);
+    }
+
+    public Flux<Update> investigate(String question, String currentQuestion, LocalDate asOf,
+                                    ChatModel model, ChatOptions options, KbScope scope, PolicyQuestionScope policyScope,
+                                    String publicQuery, Set<String> intents, boolean enableWebSearch, boolean allowModelFallback) {
         if (scope == null) throw new IllegalArgumentException("知识库范围不能为空");
         String requestedRegion = policyScope == null ? evidenceService.requestedRegion(currentQuestion) : policyScope.singleRegion();
         LocalDate requestDate = asOf == null ? LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")) : asOf;
@@ -123,22 +204,30 @@ public class PolicyResearchService {
         var stopPolicy = new ResearchStopPolicy(currentQuestion, requestedRegion);
         boolean localAllowed = policyScope == null
                 || evidenceService.canSearch(scope, policyScope, currentQuestion, SkillMode.RESEARCH, skillRegistry);
-        var availableTools = localAllowed ? registry : new ToolRegistry(registry.all().stream()
-                .filter(tool -> !"search_knowledge".equals(tool.name()) && !"read_document_chunk".equals(tool.name())).toList());
+        var allowedTools = new ToolRegistry(registry.all().stream().filter(tool -> switch (tool.name()) {
+            case "search_knowledge", "read_document_chunk" -> localAllowed;
+            case "web_search", "web_fetch", "mcp_load_tools" -> enableWebSearch;
+            default -> false;
+        }).toList());
+        var availableTools = allowedTools;
         availableTools = withAlwaysAvailable(skillRegistry.narrow(availableTools, matchedSkills), availableTools);
-        var sourcePlan = policyScope == null || availableTools.get("web_search") == null ? null
-                : new PolicyAgentEngine.SourcePlan(localAllowed && availableTools.get("search_knowledge") != null
-                        ? "search_knowledge" : "web_search",
-                        currentQuestion.substring(0, Math.min(currentQuestion.length(), 300)),
-                        publicQuery.substring(0, Math.min(publicQuery.length(), 300)), stopPolicy::hasApplicableEvidence);
+        if (enableWebSearch && allowedTools.get("web_search") != null && availableTools.get("web_search") == null) {
+            var tools = new java.util.ArrayList<>(availableTools.all());
+            tools.add(allowedTools.get("web_search"));
+            availableTools = new ToolRegistry(tools);
+        }
+        var sourcePlan = !enableWebSearch || policyScope == null ? null : new PolicyAgentEngine.SourcePlan(
+                currentQuestion.substring(0, Math.min(currentQuestion.length(), 300)),
+                publicQuery == null ? "" : publicQuery);
         if (availableTools.isEmpty()) {
             return Flux.just(new Result(new PolicyEvidenceService.Bundle(question, requestDate, List.of(),
                     Map.of("agentStopReason", "no_available_source"))));
         }
         long startedNanos = System.nanoTime();
         java.util.List<PolicyAgentEngine.ModelCallUsage> usages = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var modelUsed = new java.util.concurrent.atomic.AtomicReference<String>("");
         return engine.run(systemPrompt, question, List.<Message>of(), model, options, availableTools, context, stopPolicy,
-                        sourcePlan, usages::add)
+                        sourcePlan, usages::add, modelRouter, allowModelFallback, modelUsed::set)
                 .concatMap(event -> switch (event) {
                     case PolicyAgentEngine.ToolStart start -> Flux.just(new Trace(start.step()));
                     case PolicyAgentEngine.ToolEnd end -> Flux.just(new Trace(end.step()));
@@ -147,6 +236,7 @@ public class PolicyResearchService {
                         Map<String, Object> diagnostics = new LinkedHashMap<>();
                         diagnostics.put("agentRounds", finished.stats().rounds());
                         diagnostics.put("agentLlmCalls", finished.stats().llmCalls());
+                        diagnostics.put("agentModel", modelUsed.get());
                         diagnostics.put("agentToolCalls", finished.stats().toolCalls());
                         diagnostics.put("agentFailedToolCalls", finished.stats().failedToolCalls());
                         diagnostics.put("agentDuplicateCalls", finished.stats().duplicateCalls());
@@ -155,7 +245,8 @@ public class PolicyResearchService {
                         diagnostics.put("agentGapCount", stopPolicy.gapCount());
                         diagnostics.put("agentCoveredGaps", stopPolicy.coveredGaps(finished.documents()));
                         diagnostics.put("agentMs", (System.nanoTime() - startedNanos) / 1_000_000);
-                        diagnostics.put("researchSourceRoute", localAllowed ? "knowledge_or_web" : "web");
+                        diagnostics.put("researchSourceRoute", localAllowed
+                                ? enableWebSearch ? "knowledge_and_web" : "knowledge" : "web");
                         diagnostics.put("intents", intents.stream().sorted().toList());
                         diagnostics.put("skills", matchedSkills.stream().map(skillRegistry::versionTag).toList());
                         long promptTokens = usages.stream().mapToLong(PolicyAgentEngine.ModelCallUsage::promptTokens).sum();
@@ -175,11 +266,14 @@ public class PolicyResearchService {
                             detail.put("totalTokens", usage.totalTokens());
                             detail.put("durationMs", usage.durationMs());
                             detail.put("startEpochNanos", usage.startEpochNanos());
+                            detail.put("model", modelUsed.get());
                             callDetails.add(detail);
                         }
                         diagnostics.put("llmCallUsages", callDetails);
                         var bundle = evidenceService.assembleAgentEvidence(question, currentQuestion, requestDate,
-                                finished.documents().stream().filter(context::accepts).toList(),
+                                finished.documents().stream().filter(context::accepts)
+                                        .filter(document -> !"WEB".equals(document.getMetadata().get("source_kind"))
+                                                || verifiedWebEvidence(document)).toList(),
                                 evidenceService.searchLimit(), requestedRegion, diagnostics);
                         yield Flux.just(new Result(bundle));
                     }

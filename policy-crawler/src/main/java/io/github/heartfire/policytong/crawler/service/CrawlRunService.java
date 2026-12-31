@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,8 @@ import java.util.TreeSet;
  */
 @Service
 public class CrawlRunService {
+    private static final DateTimeFormatter BATCH_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
+
     private final CrawlRunMapper runs;
     private final CrawlRootMapper roots;
     private final CrawlIndexMapper indexes;
@@ -61,11 +64,12 @@ public class CrawlRunService {
     @Transactional
     public CrawlModels.Run start(StartRunRequest request) {
         String siteCode = request.siteCode();
-        String batchId = request.batchId();
+        String batchId = request.batchId() == null || request.batchId().isBlank()
+                ? "crawl-" + BATCH_TIME.format(OffsetDateTime.now()) : request.batchId();
         if (siteCode == null || !siteCode.matches("[A-Za-z0-9_-]{1,64}")) {
             throw new IllegalArgumentException("站点标识不符合要求");
         }
-        if (batchId == null || !batchId.matches("[A-Za-z0-9_-]{1,100}")) {
+        if (!batchId.matches("[A-Za-z0-9_-]{1,100}")) {
             throw new IllegalArgumentException("批次标识不符合要求");
         }
         if (request.targetLimit() < 1 || request.targetLimit() > 10_000) {

@@ -521,11 +521,16 @@ public class PolicyEvidenceService {
 
     public Bundle retrieveQuickAnswer(String originalQuestion, QuickAnswerQueryRewriter.Result rewrite,
                                       LocalDate asOf, KbScope scope, SkillRegistry skillRegistry) {
-        int limit = searchLimit();
         long started = System.nanoTime();
+        return finishQuickAnswer(originalQuestion, rewrite, asOf, scope,
+                quickAnswerCandidates(originalQuestion, rewrite, scope, skillRegistry), List.of(), started);
+    }
+
+    SearchResult quickAnswerCandidates(String originalQuestion, QuickAnswerQueryRewriter.Result rewrite,
+                                        KbScope scope, SkillRegistry skillRegistry) {
         String query = rewrite.query();
         String originalVectorQuery = QuickAnswerQueryRewriter.dependsOnHistory(originalQuestion) ? query : originalQuestion;
-        var detailed = searchDetailedDocs(query, originalVectorQuery, query, limit, scope);
+        var detailed = searchDetailedDocs(query, originalVectorQuery, query, searchLimit(), scope);
         var diagnostics = new java.util.LinkedHashMap<>(detailed.diagnostics());
         diagnostics.put("rewriteMs", rewrite.elapsedMs());
         diagnostics.put("rewriteTimedOut", "timeout".equals(rewrite.status()));
@@ -536,8 +541,15 @@ public class PolicyEvidenceService {
         var coveredRegions = skillRegistry == null ? Set.<String>of() : skillRegistry.coveredRegions(matched);
         var documents = detailed.documents().stream()
                 .filter(document -> rewrite.scope().accepts(document, query, coveredRegions)).toList();
-        return finishRetrieval(originalQuestion, query, limit, asOf,
-                rewrite.scope().singleRegion(), scope, new SearchResult(query, documents, diagnostics), started);
+        return new SearchResult(query, documents, diagnostics);
+    }
+
+    Bundle finishQuickAnswer(String originalQuestion, QuickAnswerQueryRewriter.Result rewrite,
+                             LocalDate asOf, KbScope scope, SearchResult local, List<Document> web, long started) {
+        var documents = new ArrayList<>(local.documents());
+        documents.addAll(web);
+        return finishRetrieval(originalQuestion, rewrite.query(), searchLimit(), asOf, rewrite.scope().singleRegion(),
+                scope, new SearchResult(rewrite.query(), documents, local.diagnostics()), started);
     }
 
     private Bundle finishRetrieval(String originalQuestion, String evidenceQuestion, int limit, LocalDate asOf, String requestedDistrict,

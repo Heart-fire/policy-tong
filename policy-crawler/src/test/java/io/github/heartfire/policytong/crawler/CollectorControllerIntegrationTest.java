@@ -2,7 +2,7 @@ package io.github.heartfire.policytong.crawler;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.HttpTransport;
+import io.github.heartfire.policytong.crawler.http.HttpTransport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -18,6 +18,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -65,6 +66,13 @@ class CollectorControllerIntegrationTest {
             Response response = responses.get(url);
             if (response == null) throw new IOException("connection failed: " + url);
             return response;
+        }
+
+        @Override
+        public StreamResponse getStream(String url) throws IOException {
+            var response = get(url);
+            return new StreamResponse(response.status(), response.contentType(), response.body().length,
+                    new ByteArrayInputStream(response.body()));
         }
     }
 

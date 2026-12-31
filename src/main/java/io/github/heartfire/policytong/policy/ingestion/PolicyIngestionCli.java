@@ -35,7 +35,7 @@ public final class PolicyIngestionCli {
             throw new IllegalArgumentException("此入口仅允许连接本机 policy_agent_local 库");
         }
         String user = env("POLICY_INGEST_DB_USER", "policy_dev");
-        String password = env("POLICY_INGEST_DB_PASSWORD", "policy_local_dev");
+        String password = env("POLICY_INGEST_DB_PASSWORD", env("POSTGRES_PASSWORD", ""));
         var repository = new IngestTaskRepository(() -> {
             var properties = new java.util.Properties();
             properties.setProperty("user", user);
