@@ -1426,7 +1426,19 @@ public class AdminService {
         return new ObjectRead(bytes, responseType, filename, inline);
     }
 
-    private record ObjectMeta(String contentType, String filename) { }
+    public static String sanitizeDownloadName(String requested, String fallback) {
+        if (requested == null || requested.isBlank()) return fallback;
+        String name = requested.trim().replaceAll("[\\\\/\\r\\n\\t\\u0000-\\u001f\"]", "_");
+        if (name.isBlank() || ".".equals(name) || "..".equals(name)) return fallback;
+        if (name.length() > 120) {
+            int dot = name.lastIndexOf('.');
+            String ext = dot > 0 && name.length() - dot <= 10 ? name.substring(dot) : "";
+            name = name.substring(0, 120 - ext.length()) + ext;
+        }
+        return name;
+    }
+
+    record ObjectMeta(String contentType, String filename) { }
 
     private ObjectMeta findMeta(String key) {
         try {
@@ -1453,8 +1465,13 @@ public class AdminService {
             });
             for (ObjectMeta meta : found) if (meta != null) return meta;
         } catch (Exception ignored) { }
-        String lower = key.toLowerCase(Locale.ROOT);
+        return fallbackMeta(key);
+    }
+
+    static ObjectMeta fallbackMeta(String key) {
+        String lower = key == null ? "" : key.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".html")) return new ObjectMeta("text/plain; charset=utf-8", "document.html");
+        if (lower.endsWith(".md") || lower.endsWith(".markdown")) return new ObjectMeta("text/markdown; charset=utf-8", "document.md");
         if (lower.endsWith(".png")) return new ObjectMeta("image/png", "image.png");
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return new ObjectMeta("image/jpeg", "image.jpg");
         if (lower.endsWith(".pdf")) return new ObjectMeta("application/pdf", "document.pdf");

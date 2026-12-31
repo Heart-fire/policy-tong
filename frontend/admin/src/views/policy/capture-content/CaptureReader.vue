@@ -9,7 +9,7 @@
       <h3 class="m-0 break-words text-xl font-semibold text-g-900">{{ detail.title || '（无标题）' }}</h3>
       <div class="mb-2 mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm">
         <a v-if="sourceUrl" class="text-theme" :href="sourceUrl" target="_blank" rel="noopener noreferrer">来源页面</a>
-        <a v-if="detail.markdownKey" class="text-theme" :href="objectUrl(detail.markdownKey, true)">下载完整 Markdown</a>
+        <a v-if="detail.markdownKey" class="text-theme" :href="objectUrl(detail.markdownKey, true, markdownName)">下载完整 Markdown</a>
         <a v-if="detail.normalizedHtmlKey" class="text-theme" :href="objectUrl(detail.normalizedHtmlKey)" target="_blank" rel="noopener noreferrer">规范化 HTML</a>
         <a v-if="detail.rawPageKey" class="text-theme" :href="objectUrl(detail.rawPageKey)" target="_blank" rel="noopener noreferrer">原始 HTML</a>
       </div>
@@ -73,8 +73,10 @@
     return Array.from(files.values())
   })
 
-  const objectUrl = (key: string, download = false) =>
-    `/api/ai/admin/objects?key=${encodeURIComponent(key)}${download ? '&download=true' : ''}`
+  const objectUrl = (key: string, download = false, name = '') =>
+    `/api/ai/admin/objects?key=${encodeURIComponent(key)}${download ? '&download=true' : ''}${name ? `&name=${encodeURIComponent(name)}` : ''}`
+
+  const markdownName = computed(() => `${(detail.value?.title || '正文').replace(/[\\/:*?"<>|]/g, '_')}.md`)
 
   function attachmentStatus(status?: string) {
     switch (status?.toUpperCase()) {
