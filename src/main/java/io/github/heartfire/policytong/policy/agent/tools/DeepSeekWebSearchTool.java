@@ -71,7 +71,9 @@ public class DeepSeekWebSearchTool implements AgentTool {
         if (!client.available()) return ToolResult.fail("未配置 DeepSeek API Key，联网搜索不可用");
         String query = arguments.path("query").asText("").strip();
         if (query.isEmpty()) return ToolResult.fail("query 不能为空");
-        if (query.length() > 1000) return ToolResult.fail("query 过长（最多 1000 字）");
+        if (query.length() > 300 || query.matches("(?s).*(?:[0-9]{7,}|@|https?://).*")) {
+            return ToolResult.fail("公开查询词过长或包含个人信息，请改用政策关键词");
+        }
         int count = arguments.path("count").canConvertToInt() ? arguments.path("count").asInt() : Math.min(5, maxCount);
         count = Math.max(1, Math.min(count, maxCount));
         boolean needContent = arguments.path("needContent").asBoolean(false);
@@ -179,6 +181,7 @@ public class DeepSeekWebSearchTool implements AgentTool {
         metadata.put("published_at", published);
         metadata.put("category", "web");
         metadata.put("source_kind", "WEB");
+        metadata.put("web_body", !item.content().isBlank());
         metadata.put("authority", item.authority());
         metadata.put("fetched_at", Instant.now().toString());
         String id = UUID.nameUUIDFromBytes(("web_search:" + item.url()).getBytes(StandardCharsets.UTF_8)).toString();

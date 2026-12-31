@@ -48,8 +48,14 @@ public final class PolicyChatService {
     public PolicyChatRepository.SavedTurn saveTurn(UUID userId, String conversationId, String mode,
                                                    String userContent, String assistantContent, Object sources,
                                                    KbScope quickAnswerScope, Integer elapsedMs) {
+        return saveTurn(userId, conversationId, mode, userContent, assistantContent, sources, quickAnswerScope, elapsedMs, null);
+    }
+
+    public PolicyChatRepository.SavedTurn saveTurn(UUID userId, String conversationId, String mode,
+                                                   String userContent, String assistantContent, Object sources,
+                                                   KbScope quickAnswerScope, Integer elapsedMs, Boolean enableWebSearch) {
         return repository.saveTurn(userId, conversationId, mode, userContent, assistantContent, sourcesNode(sources),
-                quickAnswerScope == null ? null : quickAnswerScope.kbIds(), elapsedMs);
+                quickAnswerScope == null ? null : quickAnswerScope.kbIds(), elapsedMs, enableWebSearch);
     }
 
     public PolicyChatRepository.ConversationSummary renameConversation(UUID userId, String conversationId, String title) {

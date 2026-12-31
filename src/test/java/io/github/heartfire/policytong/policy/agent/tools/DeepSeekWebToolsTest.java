@@ -94,8 +94,8 @@ class DeepSeekWebToolsTest {
         server.createContext("/v1/tools/fetch", exchange -> {
             int current = attempts.incrementAndGet();
             if (current == 1) {
-                byte[] body = "{\"error\":{\"message\":\"too many requests\"}}".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(429, body.length);
+                byte[] body = "{\"error\":{\"message\":\"service temporarily unavailable\"}}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(503, body.length);
                 exchange.getResponseBody().write(body);
             } else {
                 byte[] body = "{\"title\":\"ok\",\"content\":\"正文\"}".getBytes(StandardCharsets.UTF_8);

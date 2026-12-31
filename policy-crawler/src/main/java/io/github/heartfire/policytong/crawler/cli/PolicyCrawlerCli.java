@@ -3,6 +3,7 @@ package io.github.heartfire.policytong.crawler.cli;
 import io.github.heartfire.policytong.crawler.PolicyCrawlerApplication;
 import io.github.heartfire.policytong.crawler.service.CrawlPipeline;
 import io.github.heartfire.policytong.crawler.service.CrawlRunService;
+import io.github.heartfire.policytong.crawler.service.command.CollectorCommandService;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -26,17 +27,13 @@ public final class PolicyCrawlerCli {
                 .web(WebApplicationType.NONE).logStartupInfo(false).run()) {
             CrawlRunService service = context.getBean(CrawlRunService.class);
             CrawlPipeline pipeline = context.getBean(CrawlPipeline.class);
+            CollectorCommandService commands = context.getBean(CollectorCommandService.class);
             switch (args[0]) {
                 case "run" -> {
-                    String site = option(args, "--site");
-                    if (site == null) site = "bjpolicy";
+                    String site = commands.resolveSite(option(args, "--site"));
                     String limitText = option(args, "--limit");
                     int limit = limitText == null ? 100 : Integer.parseInt(limitText);
                     String batchId = option(args, "--batch-id");
-                    if (batchId == null || batchId.isBlank()) {
-                        batchId = "bj-" + java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
-                                .format(java.time.LocalDateTime.now());
-                    }
                     String dateFrom = option(args, "--date-from");
                     String dateTo = option(args, "--date-to");
                     var result = pipeline.run(new CrawlRunService.StartRunRequest(site, batchId, "MANUAL", limit,
@@ -45,12 +42,12 @@ public final class PolicyCrawlerCli {
                     System.out.println(view(result));
                 }
                 case "resume" -> {
-                    Long runId = requireRunId(service, args);
+                    Long runId = requireRunId(service, commands, args);
                     System.out.println(view(pipeline.resume(runId)));
                 }
                 case "migrate" -> System.out.println("policy_crawl Flyway 迁移已应用（应用启动时自动执行）");
                 case "status" -> {
-                    Long runId = requireRunId(service, args);
+                    Long runId = requireRunId(service, commands, args);
                     var run = service.findRun(runId).orElseThrow(() -> new IllegalArgumentException("任务不存在：" + runId));
                     System.out.println("runId=" + run.id() + " site=" + run.siteCode() + " batch=" + run.batchId()
                             + " stage=" + run.stage() + " status=" + run.status()
@@ -60,7 +57,7 @@ public final class PolicyCrawlerCli {
                             + " attachments=" + run.attachmentCount());
                 }
                 case "stop" -> {
-                    Long runId = requireRunId(service, args);
+                    Long runId = requireRunId(service, commands, args);
                     System.out.println("stopRequested=" + service.requestStop(runId));
                 }
                 case "list" -> {
@@ -83,14 +80,13 @@ public final class PolicyCrawlerCli {
                 + (result.message() == null || result.message().isBlank() ? "" : " message=" + result.message());
     }
 
-    private static Long requireRunId(CrawlRunService service, String[] args) {
+    private static Long requireRunId(CrawlRunService service, CollectorCommandService commands, String[] args) {
         String value = option(args, "--id");
         if (value == null) value = option(args, "--run-id");
         if (value != null) return Long.parseLong(value);
         String batchId = option(args, "--batch-id");
         if (batchId != null && !batchId.isBlank()) {
-            String site = option(args, "--site");
-            String resolvedSite = site == null || site.isBlank() ? "bjpolicy" : site;
+            String resolvedSite = commands.resolveSite(option(args, "--site"));
             return service.findRunBySiteAndBatch(resolvedSite, batchId)
                     .orElseThrow(() -> new IllegalArgumentException("未找到批次：" + resolvedSite + "/" + batchId)).id();
         }

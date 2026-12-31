@@ -2,8 +2,7 @@ spring:
   application:
     name: policy-tong
   profiles:
-    # 默认使用 local 配置，使用者复制项目后只需要配置 application-local.yml 或环境变量。
-    active: local
+    active: local,policy-local
   datasource:
     hikari:
       # 10 个并发生成名额 × 每请求最多 3 路并行检索（改写向量/原问题向量/关键词）；
@@ -69,6 +68,10 @@ policy:
     quota-cooldown-seconds: ${POLICY_MODEL_QUOTA_COOLDOWN_SECONDS:300}
     rate-limit-retry-after-seconds: ${POLICY_MODEL_RATE_LIMIT_RETRY_AFTER_SECONDS:5}
     rate-limit-cooldown-seconds: ${POLICY_MODEL_RATE_LIMIT_COOLDOWN_SECONDS:0}
+  model-routing:
+    rewrite-standby: ${POLICY_REWRITE_STANDBY_MODEL:}
+    research-standby: ${POLICY_RESEARCH_STANDBY_MODEL:}
+    answer-standby: ${POLICY_ANSWER_STANDBY_MODEL:}
   access:
     # internal: 内网部署不限制个人请求频率；public: 启用公网 AI 请求频率限制
     mode: ${POLICY_ACCESS_MODE:internal}

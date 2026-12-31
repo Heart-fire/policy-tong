@@ -3,9 +3,11 @@ package io.github.heartfire.policytong.policy.config;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
 import io.github.heartfire.policytong.config.ChatModelProperties;
 import io.github.heartfire.policytong.config.ChatModelRegistry;
+import io.github.heartfire.policytong.policy.model.PolicyModelRouter;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.deepseek.DeepSeekChatOptions;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 
 import java.util.List;
 import java.util.Map;
@@ -14,6 +16,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ChatModelRegistryTest {
+    @Test void classifiesStreamingUpstreamFailuresForFailover() {
+        assertTrue(PolicyModelRouter.retryable(WebClientResponseException.create(503, "Service Unavailable", null, null, null)));
+        assertTrue(PolicyModelRouter.retryable(WebClientResponseException.create(429, "Too Many Requests", null, null, null)));
+        assertFalse(PolicyModelRouter.retryable(WebClientResponseException.create(400, "Bad Request", null, null, null)));
+    }
+
     private static ChatModelProperties.Model model(String id) {
         var m = new ChatModelProperties.Model(); m.setId(id); m.setLabel(id); return m;
     }

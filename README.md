@@ -33,7 +33,7 @@
 ## ✨ 核心亮点
 
 - **带引用的政策问答**：回答逐条标注 `[1]` 引用，点击即可打开原文并高亮对应段落；无证据时直接说明资料缺口，不调用模型。
-- **多模式问答与写作**：快速回答（游客可用）、深度思考（受控 ReAct 工具循环 + 联网搜索 + 按需加载外部 MCP 工具）、公文写作（事实仅来自用户素材，缺失项标 `【待补】`）。
+- **多模式问答与写作**：默认快速回答，深度思考使用受控 ReAct。两种问答由用户独立开启联网搜索，公文写作从侧栏进入。
 - **三阶段采集入库**：`policy-crawler` 抓取 → `attachment-parser` 解析（网页 / PDF / Word / 扫描件 OCR）→ 主应用分块向量化并发布；后台可启停、可续跑。
 - **混合检索与时效**：pgvector 余弦 + 关键词 + RRF，结合地域过滤、基准日时效判断与条款扩展。
 - **知识库与权限**：检索按知识库范围过滤，原文预览校验读权限；支持会话历史、收藏与反馈。
@@ -64,8 +64,8 @@ Java 21 · Spring Boot 3.4 · Spring AI 1.1 · MCP Java SDK 0.17.1 · PostgreSQL
 ```bash
 git clone https://github.com/Heart-fire/policy-tong.git
 cd policy-tong
-cp .env.example .env   # 填入模型 Key、POLICY_INTERNAL_TOKEN、管理员引导账号
-docker compose -f deploy/docker-compose.yml up -d --build
+cp .env.example .env   # 填入模型 Key、POSTGRES_PASSWORD、MINIO_ROOT_USER/MINIO_ROOT_PASSWORD、POLICY_INTERNAL_TOKEN、管理员引导账号
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --build
 ```
 
 | 入口 | 地址 |
@@ -76,7 +76,8 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 - 首次启动自动初始化表结构并创建 `policy_crawl` 库；数据保存在 `postgres-data` / `redis-data` / `minio-data` 卷，`down -v` 才会清空。
 - Compose 会把容器内 DB / Redis / MinIO 地址覆盖为内置容器；默认不开启定时抓取与批量向量化，空库启动不产生 Embedding 费用。
-- 常用：`docker compose -f deploy/docker-compose.yml logs -f app` / `down`。
+- 数据库与 MinIO 凭据只从 `.env` 读取（`POSTGRES_PASSWORD`、`MINIO_ROOT_USER`、`MINIO_ROOT_PASSWORD`），不设默认密码，缺少时 Compose 会直接报错。
+- 常用：`docker compose --env-file .env -f deploy/docker-compose.yml logs -f app` / `down`。
 
 本地开发（JDK 21 + Node.js 20+，Docker 仅启动依赖）步骤见 [02 安装部署与快速开始](frontend/user/public/docs-guide/02-安装部署与快速开始.md)。
 
@@ -84,7 +85,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 ## 🔧 配置
 
-敏感配置只通过 `.env` 注入，模板见 [.env.example](.env.example)：模型 Key、`POLICY_INTERNAL_TOKEN`、管理员引导账号、`MINERU_API_TOKEN`（可选 OCR）以及数据库 / Redis / MinIO 连接。运行治理参数（公网限流、并发排队、超时、模型额度）见 [15 限流排队与超时治理](frontend/user/public/docs-guide/15-限流排队与超时治理.md)。
+本地模型密钥配置在未跟踪的 `.env` 或进程环境，模板见 [.env.example](.env.example)。Windows 可运行 `./ops/start-local.ps1`，本地模式在连接前校验数据库、Redis 与 MinIO 使用环回地址。正式依赖由部署环境配置。运行治理参数见 [15 限流排队与超时治理](frontend/user/public/docs-guide/15-限流排队与超时治理.md)。
 
 ## 🧪 测试与评测
 

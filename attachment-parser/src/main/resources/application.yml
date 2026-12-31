@@ -4,7 +4,7 @@ spring:
   datasource:
     url: ${POLICY_PARSER_JDBC_URL:jdbc:postgresql://127.0.0.1:55432/policy_agent_local}
     username: ${POLICY_PARSER_DB_USER:policy_dev}
-    password: ${POLICY_PARSER_DB_PASSWORD:policy_local_dev}
+    password: ${POLICY_PARSER_DB_PASSWORD:${POSTGRES_PASSWORD:}}
     driver-class-name: org.postgresql.Driver
 
 server:

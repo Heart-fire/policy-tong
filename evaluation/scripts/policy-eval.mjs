@@ -24,6 +24,7 @@ const opt = (name, fallback) => {
 }
 const baseUrl = (process.env.POLICY_EVAL_BASE_URL || 'http://127.0.0.1:8123/api').replace(/\/$/, '')
 const model = opt('--model', process.env.POLICY_EVAL_MODEL || 'deepseek-flash')
+const webSearch = args.includes('--web-search')
 const onlyCase = opt('--case', '')
 const onlyCases = opt('--cases', '').split(',').map((s) => s.trim()).filter(Boolean)
 const onlyCategory = opt('--category', '')
@@ -66,6 +67,7 @@ function endpointFor(c) {
 async function runCase(c, cookie) {
   const started = Date.now()
   const params = new URLSearchParams({ message: c.question, chatId: `eval-${c.id}-${Date.now()}`, model })
+  if (c.mode !== 'writing' && (c.enableWebSearch ?? webSearch)) params.set('enableWebSearch', 'true')
   if (c.mode === 'writing' && c.writingType) params.set('writingType', c.writingType)
   if (c.asOf) params.set('asOf', c.asOf)
   const res = await fetch(`${baseUrl}${endpointFor(c)}?${params}`, {

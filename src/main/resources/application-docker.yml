@@ -4,7 +4,7 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://postgres:5432/policy_agent_local}
     username: ${DB_USERNAME:policy_dev}
-    password: ${DB_PASSWORD:policy_local_dev}
+    password: ${DB_PASSWORD:${POSTGRES_PASSWORD:}}
   data:
     redis:
       host: ${REDIS_HOST:redis}

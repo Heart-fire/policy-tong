@@ -64,8 +64,9 @@
             <if test="runId != null">AND run_id = #{runId}</if>
             <if test="changeType != null and changeType != ''">AND change_type = #{changeType}</if>
             <if test="keyword != null and keyword != ''">
-                AND (title ILIKE '%' || #{keyword} || '%' OR document_no ILIKE '%' || #{keyword} || '%'
-                     OR url ILIKE '%' || #{keyword} || '%')
+                AND (strpos(lower(title), lower(#{keyword})) > 0
+                     OR strpos(lower(regexp_replace(document_no, '[[:space:]　]+', '', 'g')),
+                               lower(regexp_replace(#{keyword}, '[[:space:]　]+', '', 'g'))) > 0)
             </if>
         </where>
     </sql>

@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
 import io.github.heartfire.policytong.crawler.service.CrawlPipeline;
 import io.github.heartfire.policytong.crawler.service.CrawlRunService;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.HttpTransport;
+import io.github.heartfire.policytong.crawler.http.HttpTransport;
 import io.github.heartfire.policytong.crawler.storage.CrawlObjectStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +19,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -68,6 +69,13 @@ class CrawlPipelineIntegrationTest {
             Response response = responses.get(url);
             if (response == null) throw new IOException("connection failed: " + url);
             return response;
+        }
+
+        @Override
+        public StreamResponse getStream(String url) throws IOException {
+            var response = get(url);
+            return new StreamResponse(response.status(), response.contentType(), response.body().length,
+                    new ByteArrayInputStream(response.body()));
         }
     }
 
@@ -160,6 +168,26 @@ class CrawlPipelineIntegrationTest {
         JsonNode report = mapper.readTree(service.findRun(run.id()).orElseThrow().reportJson());
         assertEquals(result.manifestKey(), report.path("manifestKey").asText());
         assertEquals(2, report.path("success").asInt());
+    }
+
+    @Test
+    void resumeRestoresMissingAttachmentRowWithoutRefetchingStoredGuide() throws Exception {
+        var first = pipeline.run(new CrawlRunService.StartRunRequest("bjpolicy", "bj-pipeline-recover", "MANUAL",
+                1, null, null, "tester"));
+        assertEquals("SUCCESS", first.status());
+        var guide = service.listGuidesByRun(first.runId()).getFirst();
+        jdbc.update("DELETE FROM policy_crawl.crawl_attachment WHERE guide_id = ?", guide.id());
+        service.markIndexStatus(service.listIndexes(first.runId()).getFirst().id(), "PENDING", null);
+        service.finish(first.runId(), "FAILED", "{}", "INTERRUPTED", "测试模拟续跑");
+        transport.responses.remove(URL1);
+        transport.responses.remove(DOC1);
+
+        var resumed = pipeline.resume(first.runId());
+
+        assertEquals("SUCCESS", resumed.status());
+        assertEquals("SUCCESS", service.listAttachments(guide.id()).getFirst().downloadStatus());
+        assertEquals(1, transport.calls.get(URL1).get());
+        assertEquals(1, transport.calls.get(DOC1).get());
     }
 
     @Test

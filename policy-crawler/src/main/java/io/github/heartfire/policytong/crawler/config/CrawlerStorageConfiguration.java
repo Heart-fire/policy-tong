@@ -17,8 +17,8 @@ public class CrawlerStorageConfiguration {
     CrawlObjectStore crawlObjectStore(
             @Value("${crawler.storage.location:minio://policy-corpus/corpus}") String location,
             @Value("${crawler.storage.minio.endpoint:http://127.0.0.1:9000}") String endpoint,
-            @Value("${crawler.storage.minio.access-key:policy_minio}") String accessKey,
-            @Value("${crawler.storage.minio.secret-key:policy_minio_dev}") String secretKey) throws IOException {
+            @Value("${crawler.storage.minio.access-key:}") String accessKey,
+            @Value("${crawler.storage.minio.secret-key:}") String secretKey) throws IOException {
         return CrawlStores.fromLocation(location, endpoint, accessKey, secretKey);
     }
 

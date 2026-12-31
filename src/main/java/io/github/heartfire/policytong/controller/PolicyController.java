@@ -130,6 +130,7 @@ public class PolicyController {
     @GetMapping(value = "/policy_app/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter doChatWithPolicyAppBySse(String message, String chatId, String model, String asOf,
                                                @RequestParam(required = false) String kbIds,
+                                               @RequestParam(defaultValue = "false") boolean enableWebSearch,
                                                HttpServletRequest request) {
         validateMessage(message);
         LocalDate requestDate = parseAsOf(asOf);
@@ -140,14 +141,17 @@ public class PolicyController {
         String memoryKey = scope + "|" + kbScope.kbIds().stream().sorted().toList();
         var diagnostics = new java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>>();
         long started = System.nanoTime();
-        return runChat(message, request, rawChatId, scope, "qa", "/ai/policy_app/chat/sse", selected, Map.of(),
+        return runChat(message, request, rawChatId, scope, "qa", "/ai/policy_app/chat/sse", selected,
+                Map.of("enableWebSearch", Boolean.toString(enableWebSearch)),
                 memory -> policyApp.streamAnswer(message, memoryKey, selected.chatModel(), memory, selected.options(),
-                        requestDate, kbScope, diagnostics::set), kbScope, diagnostics, started);
+                        requestDate, kbScope, diagnostics::set, enableWebSearch, model == null || model.isBlank()),
+                kbScope, diagnostics, started);
     }
 
     @GetMapping(value = "/research/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter doChatWithResearchAgent(String message, String model, String chatId, String asOf,
                                               @RequestParam(required = false) String kbIds,
+                                              @RequestParam(defaultValue = "false") boolean enableWebSearch,
                                               HttpServletRequest request) {
         validateMessage(message);
         LocalDate requestDate = parseAsOf(asOf);
@@ -157,9 +161,11 @@ public class PolicyController {
         KbScope kbScope = resolveKbScope(kbIds, request);
         var diagnostics = new java.util.concurrent.atomic.AtomicReference<java.util.Map<String, Object>>();
         long started = System.nanoTime();
-        return runChat(message, request, rawChatId, scope, "research", "/ai/research/chat", selected, Map.of(),
+        return runChat(message, request, rawChatId, scope, "research", "/ai/research/chat", selected,
+                Map.of("enableWebSearch", Boolean.toString(enableWebSearch)),
                 memory -> policyApp.streamAnalysis(message, scope, selected.chatModel(), memory, selected.options(),
-                        requestDate, kbScope, diagnostics::set), kbScope, diagnostics, started);
+                        requestDate, kbScope, diagnostics::set, enableWebSearch, model == null || model.isBlank()),
+                kbScope, diagnostics, started);
     }
 
     @GetMapping(value = "/writing/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -193,7 +199,7 @@ public class PolicyController {
                 return runs.rejectNow(decision.code(), decision.message(), extra);
             }
         }
-        if (modelQuotaGuard != null) {
+        if (modelQuotaGuard != null && "writing".equals(mode)) {
             var quotaBlocked = modelQuotaGuard.precheck(selected.id());
             if (quotaBlocked != null) {
                 Map<String, Object> extra = quotaBlocked.retryAfterSeconds() > 0
@@ -223,7 +229,7 @@ public class PolicyController {
             context.attribute("stage", "quick".equals(mode) || "qa".equals(mode) ? "rewrite" : "research");
             try {
                 Flux<PolicyApp.StreamEvent> stream = Flux.defer(() -> producer.apply(memory));
-                if (modelQuotaGuard != null) {
+                if (modelQuotaGuard != null && "writing".equals(mode)) {
                     stream = stream.onErrorMap(error -> modelQuotaGuard.classify(selected.id(), error));
                 }
                 stream.doOnNext(event -> {
@@ -309,7 +315,8 @@ public class PolicyController {
         if (userId == null) return;
         int elapsedMs = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (System.nanoTime() - startedAtNanos) / 1_000_000));
         var saved = chatService.saveTurn(userId, rawChatId, mode, message, answer.toString(), sourcesRef.get(),
-                quickAnswer ? kbScope : null, elapsedMs);
+                quickAnswer ? kbScope : null, elapsedMs,
+                context.attribute("enableWebSearch") == null ? null : Boolean.valueOf(context.attribute("enableWebSearch")));
         if (stepRepository != null && saved != null && saved.assistantMessageId() != null) {
             try {
                 stepRepository.attachToMessage(context.runId(), UUID.fromString(saved.assistantMessageId()));

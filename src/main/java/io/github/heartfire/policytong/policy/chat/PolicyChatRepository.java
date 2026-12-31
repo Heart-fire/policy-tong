@@ -25,9 +25,9 @@ public final class PolicyChatRepository {
 
     public record ConversationSummary(String id, String title, String mode, String createdAt, String updatedAt) { }
     public record MessageView(String id, String role, String mode, String content, JsonNode sources, int ordinal,
-                              String createdAt, List<Map<String, Object>> steps, Integer elapsedMs) { }
+                              String createdAt, List<Map<String, Object>> steps, Integer elapsedMs, Boolean enableWebSearch) { }
     private record MessageRow(String id, String role, String mode, String content, JsonNode sources, int ordinal,
-                              String createdAt, Integer elapsedMs) { }
+                              String createdAt, Integer elapsedMs, Boolean enableWebSearch) { }
     public record ConversationDetail(ConversationSummary conversation, List<MessageView> messages) { }
     public record SavedTurn(String conversationId, String title, String userMessageId, String assistantMessageId) { }
     public record FavoriteSummary(String id, String title, String mode, String conversationId, String preview,
@@ -57,6 +57,7 @@ public final class PolicyChatRepository {
         applyMigration(2, "/db/policy-chat/V002__favorite_collections.sql");
         applyMigration(3, "/db/policy-chat/V003__quick_answer_scope.sql");
         applyMigration(4, "/db/policy-chat/V004__message_elapsed_ms.sql");
+        applyMigration(5, "/db/policy-chat/V005__message_web_search.sql");
     }
 
     private void applyMigration(int version, String resource) throws SQLException, IOException {
@@ -136,7 +137,7 @@ public final class PolicyChatRepository {
             if (summary == null) return Optional.empty();
             List<MessageRow> rows = new ArrayList<>();
             try (var statement = connection.prepareStatement("""
-                    SELECT id,role,mode,content,sources,ordinal,created_at,elapsed_ms FROM policy_chat.t_message
+                    SELECT id,role,mode,content,sources,ordinal,created_at,elapsed_ms,enable_web_search FROM policy_chat.t_message
                     WHERE user_id=? AND conversation_id=? ORDER BY ordinal, id
                     """)) {
                 statement.setObject(1, userId);
@@ -149,7 +150,8 @@ public final class PolicyChatRepository {
                                 rs.getObject("id", UUID.class).toString(),
                                 rs.getString("role"), rs.getString("mode"), rs.getString("content"),
                                 CorpusFiles.JSON.readTree(rs.getString("sources")),
-                                rs.getInt("ordinal"), instant(rs, "created_at"), elapsedMs));
+                                rs.getInt("ordinal"), instant(rs, "created_at"), elapsedMs,
+                                rs.getObject("enable_web_search", Boolean.class)));
                     }
                 }
             } catch (IOException e) {
@@ -158,7 +160,7 @@ public final class PolicyChatRepository {
             List<MessageView> messages = new ArrayList<>();
             for (MessageRow row : rows) {
                 messages.add(new MessageView(row.id(), row.role(), row.mode(), row.content(), row.sources(),
-                        row.ordinal(), row.createdAt(), loadSteps(connection, row.id()), row.elapsedMs()));
+                        row.ordinal(), row.createdAt(), loadSteps(connection, row.id()), row.elapsedMs(), row.enableWebSearch()));
             }
             return Optional.of(new ConversationDetail(summary, List.copyOf(messages)));
         } catch (SQLException e) {
@@ -214,6 +216,12 @@ public final class PolicyChatRepository {
     public SavedTurn saveTurn(UUID userId, String conversationId, String mode, String userContent,
                               String assistantContent, JsonNode sources, List<UUID> quickAnswerKbIds,
                               Integer elapsedMs) {
+        return saveTurn(userId, conversationId, mode, userContent, assistantContent, sources, quickAnswerKbIds, elapsedMs, null);
+    }
+
+    public SavedTurn saveTurn(UUID userId, String conversationId, String mode, String userContent,
+                              String assistantContent, JsonNode sources, List<UUID> quickAnswerKbIds,
+                              Integer elapsedMs, Boolean enableWebSearch) {
         ensureSchema();
         String title = titleOf(userContent);
         String sourcesJson = sources == null ? "[]" : sources.toString();
@@ -251,8 +259,8 @@ public final class PolicyChatRepository {
                 UUID userMessageId = UUID.randomUUID();
                 UUID assistantMessageId = UUID.randomUUID();
                 try (var statement = connection.prepareStatement("""
-                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal,quick_answer_kb_ids,elapsed_ms)
-                        VALUES(?,?,?,?,?,?,?::jsonb,?,?,?)
+                        INSERT INTO policy_chat.t_message(id,user_id,conversation_id,role,mode,content,sources,ordinal,quick_answer_kb_ids,elapsed_ms,enable_web_search)
+                        VALUES(?,?,?,?,?,?,?::jsonb,?,?,?,?)
                         """)) {
                     statement.setObject(1, userMessageId);
                     statement.setObject(2, userId);
@@ -265,6 +273,7 @@ public final class PolicyChatRepository {
                     statement.setArray(9, quickAnswerKbIds == null ? null : connection.createArrayOf("uuid",
                             quickAnswerKbIds.stream().sorted().toArray(UUID[]::new)));
                     statement.setNull(10, java.sql.Types.INTEGER);
+                    statement.setObject(11, enableWebSearch, java.sql.Types.BOOLEAN);
                     statement.executeUpdate();
                     statement.setObject(1, assistantMessageId);
                     statement.setString(4, "ASSISTANT");

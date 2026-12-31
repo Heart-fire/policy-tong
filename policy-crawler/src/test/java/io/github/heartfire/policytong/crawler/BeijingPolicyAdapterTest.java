@@ -1,10 +1,10 @@
 package io.github.heartfire.policytong.crawler;
 
-import io.github.heartfire.policytong.crawler.manifest.CaptureManifestV2;
 import io.github.heartfire.policytong.crawler.manifest.CrawlArtifacts;
+import io.github.heartfire.policytong.crawler.service.GuideCaptureService;
 import io.github.heartfire.policytong.crawler.site.bjpolicy.BeijingConfig;
 import io.github.heartfire.policytong.crawler.site.bjpolicy.BeijingPolicyAdapter;
-import io.github.heartfire.policytong.crawler.site.bjpolicy.HttpTransport;
+import io.github.heartfire.policytong.crawler.http.HttpTransport;
 import io.github.heartfire.policytong.crawler.storage.LocalCrawlObjectStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -87,8 +87,9 @@ class BeijingPolicyAdapterTest {
         responses.put(IMAGE_URL, new HttpTransport.Response(200, "image/png", imageBytes));
         FakeTransport transport = new FakeTransport(responses);
         var adapter = adapter(transport);
-        var item = adapter.fetchLatest(1).get(0);
-        var crawled = adapter.crawlItem(item, BeijingPolicyAdapter.SOURCE_ID, "bj-test-001");
+        var item = adapter.fetchIndex(1).get(0);
+        var store = new LocalCrawlObjectStore(root.resolve("store"));
+        var crawled = new GuideCaptureService(new CrawlArtifacts(store)).capture(adapter, item, "bj-test-001");
         var entry = crawled.entry();
 
         assertEquals("2.0", entry.schema_version());
@@ -119,7 +120,6 @@ class BeijingPolicyAdapterTest {
         assertTrue(transport.calls.get(MISSING_URL).get() >= 1);
         assertEquals(3, transport.calls.get(MISSING_URL).get());
 
-        var store = new LocalCrawlObjectStore(root.resolve("store"));
         assertTrue(store.exists(entry.raw_page().raw_path()));
         assertNotNull(entry.normalized_html());
         assertNotNull(entry.markdown());
@@ -136,10 +136,9 @@ class BeijingPolicyAdapterTest {
         assertArrayEquals(imageBytes, store.get(image.raw_path()));
     }
 
-    private BeijingPolicyAdapter adapter(FakeTransport transport) throws IOException {
-        var store = new LocalCrawlObjectStore(root.resolve("store"));
+    private BeijingPolicyAdapter adapter(FakeTransport transport) {
         var config = new BeijingConfig(LIST_URL, "www.beijing.gov.cn", 0, 0, 1_000, 20, 100_000);
-        return new BeijingPolicyAdapter(config, transport, new CrawlArtifacts(store));
+        return new BeijingPolicyAdapter(config, transport, config::intervalMinMs);
     }
 
     private static HttpTransport.Response json(String text) {
@@ -160,6 +159,16 @@ class BeijingPolicyAdapterTest {
             Response response = responses.get(url);
             if (response == null) throw new IOException("connection failed: " + url);
             return response;
+        }
+
+        @Override
+        public StreamResponse getStream(String url) throws IOException {
+            calls.computeIfAbsent(url, k -> new AtomicInteger()).incrementAndGet();
+            Response response = responses.get(url);
+            if (response == null) throw new IOException("connection failed: " + url);
+            byte[] body = response.body() == null ? new byte[0] : response.body();
+            return new StreamResponse(response.status(), response.contentType(), body.length,
+                    new java.io.ByteArrayInputStream(body));
         }
     }
 }
