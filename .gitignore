@@ -9,11 +9,20 @@ src/test/java/
 src/test/java/*
 !src/test/java/com/
 src/test/java/com/*
+!src/test/java/io/
+src/test/java/io/*
+!src/test/java/io/github/
+src/test/java/io/github/*
 !src/test/java/io/github/heartfire/
 src/test/java/io/github/heartfire/*
 !src/test/java/io/github/heartfire/policytong/
 src/test/java/io/github/heartfire/policytong/*
 !src/test/java/io/github/heartfire/policytong/policy/
+src/test/java/io/github/heartfire/policytong/policy/*
+!src/test/java/io/github/heartfire/policytong/policy/kb/
+src/test/java/io/github/heartfire/policytong/policy/kb/*
+!src/test/java/io/github/heartfire/policytong/policy/kb/DocumentUploadWorkerRetryTest.java
+!src/test/java/io/github/heartfire/policytong/policy/kb/DocumentUploadFencingIntegrationTest.java
 src/resources/document
 src/main/resources/mcp-servers.json
 

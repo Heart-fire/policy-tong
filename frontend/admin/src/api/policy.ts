@@ -64,6 +64,10 @@ export interface CaptureAttachment {
   attachmentId: string
   anchorText?: string
   originalUrl?: string
+  finalUrl?: string
+  placeholder?: string
+  contentType?: string
+  relationHint?: string
   rawKey?: string
   sizeBytes?: number
   downloadStatus?: string
@@ -74,6 +78,10 @@ interface CaptureAttachmentLink {
   attachment_id: string
   anchor_text?: string
   url?: string
+  final_url?: string
+  placeholder?: string
+  content_type?: string
+  relation_hint?: string
   raw_path?: string
   raw_bytes?: number
   download_status?: string

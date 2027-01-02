@@ -98,6 +98,41 @@ class BjPersonalSiteTest {
         assertFalse(md.contains("查看详情"));
         assertFalse(parsed.normalizedHtml().contains("好差评"));
         assertTrue(parsed.normalizedHtml().contains("办件类型"));
+        assertTrue(parsed.normalizedHtml().contains("<h2>收费依据及标准</h2><p>不收费</p>"));
+    }
+
+    @Test
+    void guideParserKeepsPublicResultAndFeeFieldsInBothFormats() {
+        String html = """
+                <script>
+                var result = [{"ID":123,"TASKGUID":"internal-task","RESULTNAME":"就业创业证",
+                  "RESULTTYPE":"05","RESULTTYPE_EXP":"电子证书","RESULT_LIMIT":"9",
+                  "EFFECTIVEDATE_EXP":"按证书注明","DOC_NAME":"备用样本.jpg",
+                  "systemDocument":{"DOC_ID":"internal-doc","DOC_NAME":"就业创业证.jpg"}}];
+                var feeproject = [{"SYSTEM_ID":"internal-system","FEENAME":"证照工本费","FEESTAND":"10元",
+                  "DATAJSONTEXT":{"BYLAW":"收费管理规定","CD_BATCH":"internal-batch"},"ISDESC":"1",
+                  "FEEREDUCTIONSITUATION":"困难人员","DESCEXPLAIN":"减免规定"},
+                  {"FEENAME":"邮寄费","DATAJSONTEXT":"{\\"BYLAW\\":\\"邮寄收费规定\\"}"},
+                  {"FEENAME":"补办费","DATAJSONTEXT":"无效 JSON"}];
+                var isFee = '1';
+                </script>
+                """;
+        var parsed = new BjPersonalGuideParser().parse(html, GUIDE_URL, "证件申领");
+        for (String body : List.of(parsed.markdown(), parsed.normalizedHtml())) {
+            assertTrue(body.contains("结果名称：就业创业证"));
+            assertTrue(body.contains("结果文书类型：其他（电子证书）"));
+            assertTrue(body.contains("结果样本：就业创业证.jpg"));
+            assertTrue(body.contains("有效时间：按证书注明"));
+            assertTrue(body.contains("收费标准：10元"));
+            assertTrue(body.contains("收费依据：收费管理规定"));
+            assertTrue(body.contains("收费依据：邮寄收费规定"));
+            assertTrue(body.contains("减免收费情形：困难人员"));
+            assertTrue(body.contains("收费项目名称：补办费"));
+            assertFalse(body.contains("备用样本.jpg"));
+            assertFalse(body.contains("internal-"));
+            assertFalse(body.contains("DATAJSONTEXT"));
+            assertFalse(body.contains("无效 JSON"));
+        }
     }
 
     @Test

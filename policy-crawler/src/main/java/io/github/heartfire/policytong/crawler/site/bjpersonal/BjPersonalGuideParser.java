@@ -24,6 +24,10 @@ public final class BjPersonalGuideParser {
     private static final Map<String, String> NEED_MAP = Map.of("1", "必要", "0", "非必要");
     private static final Map<String, String> SOURCE_MAP = Map.of(
             "10", "政府部门核发", "20", "申请人自备", "30", "其他");
+    private static final Map<String, String> RESULT_TYPES = Map.of(
+            "01", "证照", "02", "批文", "03", "合同", "04", "登记表", "05", "其他");
+    private static final Map<String, String> RESULT_LIMITS = Map.of(
+            "1", "一年", "2", "两年", "3", "三年", "4", "四年", "5", "无时限");
 
     public BjPersonalModels.ParsedGuide parse(String html, String url, String fallbackTitle) {
         String sourceHtml = html == null ? "" : html;
@@ -46,13 +50,13 @@ public final class BjPersonalGuideParser {
         JsonNode dataJson = extractJsJson(sourceHtml, "dataJsonText");
         JsonNode materials = extractJsJson(sourceHtml, "material");
         JsonNode process = extractJsJson(sourceHtml, "process");
-        JsonNode results = extractJsJson(sourceHtml, "result");
+        List<String> results = resultDetails(extractJsJson(sourceHtml, "result"));
         JsonNode laws = extractJsJson(sourceHtml, "law");
-        JsonNode fees = extractJsJson(sourceHtml, "feeproject");
+        List<String> fees = feeDetails(extractJsJson(sourceHtml, "feeproject"),
+                extractJsString(sourceHtml, "isFee"));
         JsonNode questions = extractJsJson(sourceHtml, "question");
         JsonNode attachments = extractJsJson(sourceHtml, "attachment");
         JsonNode addrs = extractJsJson(sourceHtml, "addr");
-        String isFee = extractJsString(sourceHtml, "isFee");
 
         String flowchartDocId = dataJson == null ? "" : dataJson.path("LCT_DOC_ID").asText("");
         Map<String, String> extById = new LinkedHashMap<>();
@@ -134,7 +138,7 @@ public final class BjPersonalGuideParser {
         }
 
         md.section("结果名称及样本");
-        renderGenericArray(md, results);
+        md.details(results);
 
         md.section("设定依据");
         if (laws == null || !laws.isArray() || laws.isEmpty()) {
@@ -153,11 +157,7 @@ public final class BjPersonalGuideParser {
         }
 
         md.section("收费依据及标准");
-        if ((fees == null || !fees.isArray() || fees.isEmpty()) && ("0".equals(isFee) || isFee.isBlank())) {
-            md.line("不收费");
-        } else {
-            renderGenericArray(md, fees);
-        }
+        md.details(fees);
 
         md.section("常见问题");
         if (questions == null || !questions.isArray() || questions.isEmpty()) {
@@ -198,14 +198,13 @@ public final class BjPersonalGuideParser {
         }
         return new BjPersonalModels.ParsedGuide(title, executor.isEmpty() ? null : executor,
                 md.build(), renderNormalizedHtml(title, summary, promiseNote, basic, materials, process, results, laws,
-                        fees, questions, addrs, attachmentRefs, md), List.copyOf(attachmentRefs), metadata);
+                        fees, questions, addrs, attachmentRefs), List.copyOf(attachmentRefs), metadata);
     }
 
     private static String renderNormalizedHtml(String title, List<String[]> summary, String promiseNote,
                                                List<String[]> basic, JsonNode materials, JsonNode process,
-                                               JsonNode results, JsonNode laws, JsonNode fees, JsonNode questions,
-                                               JsonNode addrs, List<BjPersonalModels.AttachmentRef> attachments,
-                                               Md md) {
+                                               List<String> results, JsonNode laws, List<String> fees, JsonNode questions,
+                                               JsonNode addrs, List<BjPersonalModels.AttachmentRef> attachments) {
         // 规范化 HTML 由同一份结构化数据生成，确保主应用解析与 Markdown 内容一致。
         // 这里直接对 Markdown 做最小 HTML 包装会使表格/列表语义丢失，因此按章节拼装。
         StringBuilder b = new StringBuilder();
@@ -254,7 +253,7 @@ public final class BjPersonalGuideParser {
             b.append("<p>无</p>");
         }
         b.append("<h2>结果名称及样本</h2>");
-        appendJsonText(b, results);
+        results.forEach(line -> appendP(b, line));
         b.append("<h2>设定依据</h2>");
         if (laws != null && laws.isArray() && !laws.isEmpty()) {
             for (JsonNode law : laws) {
@@ -265,7 +264,7 @@ public final class BjPersonalGuideParser {
             b.append("<p>无</p>");
         }
         b.append("<h2>收费依据及标准</h2>");
-        appendJsonText(b, fees);
+        fees.forEach(line -> appendP(b, line));
         b.append("<h2>常见问题</h2>");
         if (questions != null && questions.isArray()) {
             for (JsonNode q : questions) {
@@ -300,35 +299,70 @@ public final class BjPersonalGuideParser {
         b.append("<p>").append(esc(text)).append("</p>");
     }
 
-    private static void appendJsonText(StringBuilder b, JsonNode array) {
-        if (array == null || !array.isArray() || array.isEmpty()) {
-            b.append("<p>无</p>");
-            return;
+    private static List<String> resultDetails(JsonNode results) {
+        List<String> lines = new ArrayList<>();
+        if (results != null && results.isArray()) {
+            for (JsonNode item : results) {
+                List<String> fields = new ArrayList<>();
+                addDetail(fields, "结果名称", item.path("RESULTNAME").asText(""));
+                String type = RESULT_TYPES.getOrDefault(item.path("RESULTTYPE").asText(""), "");
+                String typeDescription = item.path("RESULTTYPE_EXP").asText("");
+                if (!typeDescription.isBlank()) {
+                    if ("其他".equals(type)) type = type + "（" + typeDescription + "）";
+                    else if (type.isBlank()) type = typeDescription;
+                }
+                addDetail(fields, "结果文书类型", type);
+                String sample = item.path("systemDocument").path("DOC_NAME").asText("");
+                addDetail(fields, "结果样本", sample.isBlank() ? item.path("DOC_NAME").asText("") : sample);
+                String limitCode = item.path("RESULT_LIMIT").asText("");
+                String limit = "9".equals(limitCode) ? item.path("EFFECTIVEDATE_EXP").asText("")
+                        : RESULT_LIMITS.getOrDefault(limitCode, "");
+                if (!limitCode.isBlank()) addDetail(fields, "有效时间", limit.isBlank() ? "见结果文书" : limit);
+                if (!fields.isEmpty()) lines.add(String.join("；", fields));
+            }
         }
-        for (JsonNode item : array) {
-            appendP(b, item.isTextual() ? item.asText() : item.toString());
+        return lines.isEmpty() ? List.of("无") : lines;
+    }
+
+    private static List<String> feeDetails(JsonNode fees, String isFee) {
+        List<String> lines = new ArrayList<>();
+        if (fees != null && fees.isArray()) {
+            for (JsonNode item : fees) {
+                List<String> fields = new ArrayList<>();
+                addDetail(fields, "收费项目名称", item.path("FEENAME").asText(""));
+                addDetail(fields, "收费标准", item.path("FEESTAND").asText(""));
+                addDetail(fields, "收费依据", feeBylaw(item.path("DATAJSONTEXT")));
+                String reduction = item.path("ISDESC").asText("");
+                if ("1".equals(reduction)) {
+                    addDetail(fields, "是否允许减免", "是");
+                    addDetail(fields, "减免收费情形", item.path("FEEREDUCTIONSITUATION").asText(""));
+                    addDetail(fields, "允许减免依据", item.path("DESCEXPLAIN").asText(""));
+                } else if ("0".equals(reduction)) {
+                    addDetail(fields, "是否允许减免", "否");
+                }
+                addDetail(fields, "备注", item.path("REMARK").asText(""));
+                if (!fields.isEmpty()) lines.add(String.join("；", fields));
+            }
+            if (lines.isEmpty() && !fees.isEmpty()) return List.of("收费明细未提供");
+        }
+        if (!lines.isEmpty()) return lines;
+        if ("0".equals(isFee) || isFee.isBlank()) return List.of("不收费");
+        return List.of("收费明细未提供");
+    }
+
+    private static String feeBylaw(JsonNode metadata) {
+        if (metadata.isObject()) return metadata.path("BYLAW").asText("");
+        if (!metadata.isTextual() || metadata.asText().isBlank()) return "";
+        try {
+            JsonNode parsed = MAPPER.readTree(metadata.asText());
+            return parsed == null ? "" : parsed.path("BYLAW").asText("");
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            return "";
         }
     }
 
-    private static void renderGenericArray(Md md, JsonNode array) {
-        if (array == null || !array.isArray() || array.isEmpty()) {
-            md.line("无");
-            return;
-        }
-        for (JsonNode item : array) {
-            if (item.isTextual()) {
-                md.bullet(item.asText());
-            } else if (item.isObject()) {
-                List<String> parts = new ArrayList<>();
-                item.fields().forEachRemaining(e -> {
-                    String v = e.getValue().asText("");
-                    if (!v.isBlank()) parts.add(e.getKey() + "：" + v);
-                });
-                md.bullet(String.join("；", parts));
-            } else {
-                md.bullet(item.asText());
-            }
-        }
+    private static void addDetail(List<String> fields, String label, String value) {
+        if (!value.isBlank()) fields.add(label + "：" + value.replaceAll("\\s+", " ").strip());
     }
 
     private static String limitText(JsonNode p) {
@@ -495,6 +529,12 @@ public final class BjPersonalGuideParser {
         }
 
         Md bullet(String text) { return line("- " + text); }
+
+        Md details(List<String> lines) {
+            if (lines.size() == 1) return line(lines.getFirst());
+            lines.forEach(this::bullet);
+            return this;
+        }
 
         Md kv(String key, String value) {
             if (value == null || value.isBlank()) return this;

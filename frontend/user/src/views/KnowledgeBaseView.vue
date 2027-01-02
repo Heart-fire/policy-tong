@@ -1,6 +1,13 @@
 <template>
   <div class="kb-page">
     <div class="kb-breadcrumb">
+      <button
+        type="button"
+        class="kb-side-toggle"
+        :aria-expanded="sideOpen"
+        aria-controls="kb-side-panel"
+        @click="sideOpen = !sideOpen"
+      >☰ {{ sideOpen ? '收起知识库列表' : '知识库列表' }}</button>
       <span>知识库</span>
       <span class="sep">›</span>
       <strong>{{ activeKb ? activeKb.name : '—' }}</strong>
@@ -8,67 +15,92 @@
       <span>{{ tabLabel }}</span>
     </div>
 
-    <div class="kb-workspace">
-      <aside class="kb-side-panel">
-        <div class="side-head">
-          <h2>知识库</h2>
-          <button type="button" class="side-add" title="新建知识库" @click="openCreate">＋ 新建</button>
-        </div>
-        <div v-if="loadingKbs" class="side-empty">加载中…</div>
-        <div v-else class="kb-list">
-          <button
-            v-for="kb in kbs"
-            :key="kb.id"
-            type="button"
-            class="kb-list-item"
-            :class="{ active: kb.id === activeKbId }"
-            @click="selectKb(kb.id)"
-          >
-            <span class="kb-dot" :class="{ private: kb.visibility !== 'PUBLIC' }"></span>
-            <span class="kb-list-name">{{ kb.name }}</span>
-            <span class="kb-list-count">{{ kb.documentCount }}</span>
-          </button>
-          <button v-if="!kbs.length" type="button" class="kb-list-item" @click="openCreate">
-            <span class="kb-list-name">新建知识库</span>
-          </button>
+    <div class="kb-workspace" :style="kbWorkspaceStyle">
+      <aside id="kb-side-panel" class="kb-side-panel" :class="{ 'mobile-open': sideOpen }">
+        <div class="side-scroll">
+          <div class="side-head">
+            <h2>知识库</h2>
+            <button type="button" class="side-add" title="新建知识库" @click="openCreate">＋ 新建</button>
+          </div>
+          <div v-if="loadingKbs" class="side-empty">加载中…</div>
+          <div v-else class="kb-list">
+            <template v-if="groupedKbs.publicKbs.length">
+              <div class="kb-group-label">公开知识库</div>
+              <button
+                v-for="kb in groupedKbs.publicKbs"
+                :key="kb.id"
+                type="button"
+                class="kb-list-item"
+                :class="{ active: kb.id === activeKbId }"
+                :title="`${kb.name} · ${roleLabel(kb.role)}`"
+                @click="selectKb(kb.id)"
+              >
+                <svg class="kb-item-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h6.5a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-12.5a2 2 0 0 1-2-2v-9.5Z"/></svg>
+                <span class="kb-list-name">{{ kb.name }}</span>
+                <span class="kb-list-count">{{ kb.documentCount }}</span>
+              </button>
+            </template>
+            <template v-if="groupedKbs.privateKbs.length">
+              <div class="kb-group-label">可访问的私有库</div>
+              <button
+                v-for="kb in groupedKbs.privateKbs"
+                :key="kb.id"
+                type="button"
+                class="kb-list-item"
+                :class="{ active: kb.id === activeKbId }"
+                :title="`${kb.name} · ${roleLabel(kb.role)}`"
+                @click="selectKb(kb.id)"
+              >
+                <svg class="kb-item-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h6.5a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-12.5a2 2 0 0 1-2-2v-9.5Z"/></svg>
+                <span class="kb-list-name">{{ kb.name }}</span>
+                <span class="kb-list-role">{{ roleLabel(kb.role) }}</span>
+                <span class="kb-list-count">{{ kb.documentCount }}</span>
+              </button>
+            </template>
+            <div v-if="!kbs.length" class="side-empty">暂无可访问的知识库</div>
+          </div>
         </div>
 
-        <div class="side-divider"></div>
-        <div class="side-head">
-          <h2>问答范围</h2>
-          <button v-if="selectedIds.length" type="button" class="tiny-link" @click="clearSelection">重置</button>
-        </div>
-        <div v-if="selectedIds.length" class="scope-chips">
-          <span v-for="id in selectedIds" :key="id" class="scope-chip">
-            {{ kbName(id) }}
-            <button type="button" aria-label="移出问答范围" @click="toggleScope(id)">×</button>
-          </span>
-        </div>
-        <p v-else class="scope-hint">未选择时默认查询公开政策库</p>
-
-        <div class="side-account">
-          <template v-if="user">
-            <div class="avatar">{{ (user.displayName || user.username || 'U').slice(0, 1).toUpperCase() }}</div>
-            <div class="account-info">
-              <strong>{{ user.displayName || user.username }}</strong>
-              <span>{{ roleLabel(user.role) }}</span>
-            </div>
-          </template>
-          <template v-else>
-            <div class="avatar guest">?</div>
-            <div class="account-info">
-              <strong>游客</strong>
-              <router-link to="/" class="login-link">登录后可管理</router-link>
-            </div>
-          </template>
+        <div class="side-bottom">
+          <div class="side-divider"></div>
+          <div class="side-head">
+            <h2>问答范围</h2>
+            <button v-if="selectedIds.length" type="button" class="tiny-link" @click="clearSelection">重置</button>
+          </div>
+          <div v-if="selectedIds.length" class="scope-chips">
+            <span v-for="id in selectedIds" :key="id" class="scope-chip">
+              {{ kbName(id) }}
+              <button type="button" aria-label="移出问答范围" @click="toggleScope(id)">×</button>
+            </span>
+          </div>
+          <p v-else class="scope-hint">未选择时默认查询公开政策库</p>
         </div>
       </aside>
+      <div
+        class="kb-panel-resizer"
+        :class="{ dragging: kbPanelResizing }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整知识库面板宽度"
+        :aria-valuenow="kbPanelWidth"
+        aria-valuemin="200"
+        aria-valuemax="360"
+        tabindex="0"
+        title="拖动调整知识库面板宽度，双击恢复默认"
+        @pointerdown.prevent="startKbPanelResize"
+        @dblclick="resetKbPanelWidth"
+        @keydown.left.prevent="nudgeKbPanelWidth(-12)"
+        @keydown.right.prevent="nudgeKbPanelWidth(12)"
+      ></div>
 
       <main class="kb-main">
         <div v-if="error" class="alert error" role="alert">{{ error }}</div>
         <div v-if="notice" class="alert notice" role="status">{{ notice }}</div>
 
-        <div v-if="!activeKb && !loadingKbs" class="blank-state">暂无可访问的知识库</div>
+        <div v-if="!activeKb && !loadingKbs" class="blank-state">
+          暂无可访问的知识库
+          <button v-if="error" type="button" class="ghost-btn" @click="init()">重新加载</button>
+        </div>
 
         <template v-else-if="activeKb">
           <section class="kb-head-panel">
@@ -79,27 +111,41 @@
                   {{ activeKb.visibility === 'PUBLIC' ? '公开' : '私有' }}
                 </span>
                 <span v-if="activeKb.isDefault" class="tag tag-default">默认政策库</span>
-                <span class="tag tag-role">{{ roleLabel(activeKb.role) }}</span>
+                <span class="tag tag-role">我的角色：{{ roleLabel(activeKb.role) }}</span>
               </div>
               <p class="kb-desc">{{ activeKb.description || '暂无描述' }}</p>
               <div class="kb-head-meta">
                 <span>{{ activeKb.documentCount }} 个文档</span>
                 <span>{{ activeKb.chunkCount }} 个片段</span>
-                <span class="mono">{{ activeKb.id }}</span>
+                <details class="kb-debug">
+                  <summary>排障详情</summary>
+                  <span class="mono">知识库 ID：{{ activeKb.id }}</span>
+                </details>
               </div>
             </div>
-            <button
-              type="button"
-              class="scope-toggle"
-              :class="{ on: selectedIds.includes(activeKb.id) }"
-              @click="toggleScope(activeKb.id)"
-            >
-              {{ selectedIds.includes(activeKb.id) ? '✓ 已加入问答范围' : '＋ 加入问答范围' }}
-            </button>
+            <div class="kb-head-actions">
+              <button
+                type="button"
+                class="primary-btn ask-kb-btn"
+                title="打开新对话，默认只检索当前知识库"
+                @click="askInActiveKb"
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.3 8.8 8.8 0 0 1-3.8-.8L4 20l1.1-4.2A8 8 0 0 1 4 11.5 8.4 8.4 0 0 1 12.5 3 8.4 8.4 0 0 1 21 11.5Z"/></svg>
+                在此库提问
+              </button>
+              <button
+                type="button"
+                class="ghost-btn scope-toggle"
+                :class="{ on: selectedIds.includes(activeKb.id) }"
+                @click="toggleScope(activeKb.id)"
+              >
+                {{ selectedIds.includes(activeKb.id) ? '✓ 已加入问答范围' : '＋ 加入问答范围' }}
+              </button>
+            </div>
           </section>
 
           <div class="kb-tabs" role="tablist">
-            <button type="button" role="tab" :class="{ active: activeTab === 'docs' }" @click="activeTab = 'docs'">文档</button>
+            <button type="button" role="tab" :class="{ active: activeTab === 'docs' }" @click="activeTab = 'docs'">文档<span class="tab-count">{{ activeKb.documentCount }}</span></button>
             <button type="button" role="tab" :class="{ active: activeTab === 'members' }" @click="activeTab = 'members'">成员</button>
             <button type="button" role="tab" :class="{ active: activeTab === 'evaluation' }" @click="activeTab = 'evaluation'">评测</button>
             <button type="button" role="tab" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">设置</button>
@@ -108,69 +154,125 @@
           <!-- 文档 -->
           <section v-if="activeTab === 'docs'" class="doc-section">
             <div class="doc-toolbar">
-              <div class="search-box">
-                <span class="search-ico">⌕</span>
-                <input
-                  v-model="docQuery"
-                  type="search"
-                  placeholder="搜索文档名称、文号、地区或分类…"
-                  aria-label="搜索文档"
-                />
+              <div class="doc-toolbar-main">
+                <div class="search-box">
+                  <svg class="search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+                  <input
+                    v-model="docQuery"
+                    type="search"
+                    placeholder="搜索文档名称、文号、地区或分类"
+                    aria-label="搜索文档"
+                  />
+                </div>
+                <button
+                  type="button"
+                  class="ghost-btn filter-toggle"
+                  :class="{ active: filterOpen || activeFilterCount > 0 }"
+                  :aria-expanded="filterOpen"
+                  aria-controls="kb-filter-panel"
+                  @click="filterOpen = !filterOpen"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6.2 7.4V19l-3.6-1.8v-4.8L4 5Z"/></svg>
+                  筛选
+                  <span v-if="activeFilterCount" class="filter-count">{{ activeFilterCount }}</span>
+                </button>
+                <button
+                  v-if="canEdit"
+                  type="button"
+                  class="ghost-btn"
+                  :class="{ active: batchMode }"
+                  @click="toggleBatchMode"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="m8 12.2 2.6 2.6L16 9.4"/></svg>
+                  {{ batchMode ? '退出批量' : '批量管理' }}
+                </button>
               </div>
-              <select v-model="docType" class="tool-select" aria-label="文件类型">
-                <option value="">全部类型</option>
-                <option value="pdf">PDF</option>
-                <option value="doc">Word</option>
-                <option value="xls">Excel</option>
-                <option value="ppt">PPT</option>
-                <option value="md">Markdown</option>
-                <option value="txt">TXT</option>
-                <option value="html">网页</option>
-              </select>
-              <select v-model="docStatus" class="tool-select" aria-label="文档状态">
-                <option value="">全部状态</option>
-                <option value="COMPLETED">已完成</option>
-                <option value="PENDING">待处理</option>
-                <option value="PROCESSING">处理中</option>
-                <option value="FAILED">失败</option>
-                <option value="CANCELLED">已取消</option>
-              </select>
-              <select v-model="docOrigin" class="tool-select" aria-label="文档来源">
-                <option value="">全部来源</option>
-                <option value="collected">采集入库</option>
-                <option value="upload">用户上传</option>
-              </select>
-              <select v-model="docValidity" class="tool-select" aria-label="时效状态">
-                <option value="">全部时效</option>
-                <option value="VALID">有效</option>
-                <option value="INVALID">失效</option>
-                <option value="UNKNOWN">未标注</option>
-              </select>
-              <select v-model="docSort" class="tool-select" aria-label="排序方式">
-                <option value="updated">按最近更新</option>
-                <option value="date">按发布日期</option>
-                <option value="title">按标题</option>
-                <option value="chunks">按片段数量</option>
-              </select>
-              <div class="view-switch" role="group" aria-label="视图切换">
-                <button type="button" :class="{ active: docView === 'grid' }" title="卡片视图" @click="docView = 'grid'">▦</button>
-                <button type="button" :class="{ active: docView === 'list' }" title="列表视图" @click="docView = 'list'">☰</button>
+              <div class="doc-toolbar-side">
+                <ElSelect v-model="docSort" class="ep-select sort-select" aria-label="排序方式">
+                  <ElOption label="按最近更新" value="updated" />
+                  <ElOption label="按发布日期" value="date" />
+                  <ElOption label="按标题" value="title" />
+                  <ElOption label="按片段数量" value="chunks" />
+                </ElSelect>
+                <div class="view-switch" role="group" aria-label="视图切换">
+                  <button type="button" :class="{ active: docView === 'grid' }" title="卡片视图" aria-label="卡片视图" @click="docView = 'grid'">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
+                  </button>
+                  <button type="button" :class="{ active: docView === 'list' }" title="列表视图" aria-label="列表视图" @click="docView = 'list'">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  class="ghost-btn tool-icon-btn"
+                  :disabled="docsLoading"
+                  title="刷新文档"
+                  aria-label="刷新文档"
+                  @click="loadDocs()"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.7-3.6L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.7 3.6L20 15"/><path d="M20 20v-5h-5"/></svg>
+                </button>
+                <button
+                  v-if="canEdit"
+                  type="button"
+                  class="primary-btn add-doc-btn"
+                  title="上传 txt / md / docx / pdf 文档，可多选"
+                  @click="openUpload"
+                >
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  添加文档
+                </button>
+              </div>
+            </div>
+
+            <div v-if="filterOpen" id="kb-filter-panel" class="filter-panel">
+              <div class="filter-field">
+                <span>文件类型</span>
+                <ElSelect v-model="docType" class="ep-select" aria-label="文件类型">
+                  <ElOption label="全部类型" value="" />
+                  <ElOption label="PDF" value="pdf" />
+                  <ElOption label="Word" value="doc" />
+                  <ElOption label="Excel" value="xls" />
+                  <ElOption label="PPT" value="ppt" />
+                  <ElOption label="Markdown" value="md" />
+                  <ElOption label="Markdown（采集）" value="html" />
+                  <ElOption label="TXT" value="txt" />
+                </ElSelect>
+              </div>
+              <div class="filter-field">
+                <span>文档状态</span>
+                <ElSelect v-model="docStatus" class="ep-select" aria-label="文档状态">
+                  <ElOption label="全部状态" value="" />
+                  <ElOption label="已完成" value="COMPLETED" />
+                  <ElOption label="待处理" value="PENDING" />
+                  <ElOption label="处理中" value="PROCESSING" />
+                  <ElOption label="失败" value="FAILED" />
+                  <ElOption label="已取消" value="CANCELLED" />
+                </ElSelect>
+              </div>
+              <div class="filter-field">
+                <span>文档来源</span>
+                <ElSelect v-model="docOrigin" class="ep-select" aria-label="文档来源">
+                  <ElOption label="全部来源" value="" />
+                  <ElOption label="采集入库" value="collected" />
+                  <ElOption label="用户上传" value="upload" />
+                </ElSelect>
+              </div>
+              <div class="filter-field">
+                <span>时效状态</span>
+                <ElSelect v-model="docValidity" class="ep-select" aria-label="时效状态">
+                  <ElOption label="全部时效" value="" />
+                  <ElOption label="有效" value="VALID" />
+                  <ElOption label="失效" value="INVALID" />
+                  <ElOption label="未标注" value="UNKNOWN" />
+                </ElSelect>
               </div>
               <button
-                v-if="canEdit"
+                v-if="activeFilterCount"
                 type="button"
-                class="ghost-btn"
-                :class="{ active: batchMode }"
-                @click="toggleBatchMode"
-              >{{ batchMode ? '退出批量' : '批量管理' }}</button>
-              <button type="button" class="ghost-btn" :disabled="docsLoading" @click="loadDocs()">刷新</button>
-              <button
-                type="button"
-                class="primary-btn"
-                :disabled="!canEdit"
-                :title="canEdit ? '上传 txt / md / docx / pdf 文档' : '需要登录并拥有 OWNER 或 EDITOR 权限'"
-                @click="openUpload"
-              >＋ 添加文档</button>
+                class="ghost-btn small filter-clear"
+                @click="clearDocFilters"
+              >清空筛选</button>
             </div>
 
             <div v-if="batchMode && canEdit" class="batch-bar">
@@ -184,79 +286,91 @@
               </div>
             </div>
 
-            <div v-if="docsLoading" class="doc-loading">正在加载文档…</div>
-            <div v-else-if="!docs.items.length" class="blank-state">
-              {{ docQuery || docType || docStatus || docOrigin || docValidity ? '没有匹配的文档' : '该知识库还没有文档，点击“添加文档”上传资料' }}
-              <button v-if="docQuery || docType || docStatus || docOrigin || docValidity" type="button" class="ghost-btn clear-filter-btn" @click="clearDocFilters">清空筛选</button>
-            </div>
-            <div v-else class="doc-grid" :class="{ list: docView === 'list' }">
-              <article
-                v-for="doc in docs.items"
-                :key="doc.documentId"
-                class="doc-card"
-                :class="{ selected: batchMode && batchSelectedIds.includes(doc.documentId), uploading: isActiveDoc(doc) }"
-                tabindex="0"
-                role="button"
-                @click="batchMode ? (doc.editable && toggleBatchDoc(doc.documentId)) : openDetail(doc)"
-                @keydown.enter.prevent="batchMode ? (doc.editable && toggleBatchDoc(doc.documentId)) : openDetail(doc)"
-              >
-                <div class="doc-card-top">
-                  <button
-                    v-if="batchMode"
-                    type="button"
-                    class="batch-check"
-                    role="checkbox"
-                    :aria-checked="batchSelectedIds.includes(doc.documentId)"
-                    :disabled="!doc.editable"
-                    :title="doc.editable ? '选择文档' : '采集入库文档不可批量操作'"
-                    @click.stop="doc.editable && toggleBatchDoc(doc.documentId)"
-                  >{{ batchSelectedIds.includes(doc.documentId) ? '✓' : '' }}</button>
-                  <span class="file-badge" :class="fileKind(doc).cls">{{ fileKind(doc).label }}</span>
-                  <div class="doc-card-heading">
-                    <h3 :title="doc.title">{{ doc.title }}</h3>
-                    <div class="doc-tags">
-                      <span class="status-tag" :class="statusMeta(doc.status).cls">
-                        <span v-if="isActiveDoc(doc)" class="status-dot"></span>{{ statusMeta(doc.status).label }}
-                      </span>
-                      <span v-if="doc.origin === 'upload'" class="mini-tag">用户上传</span>
-                      <span v-if="doc.region" class="mini-tag">{{ doc.region }}</span>
-                      <span v-if="doc.category" class="mini-tag">{{ doc.category }}</span>
-                      <span v-if="doc.documentNo" class="mini-tag">{{ doc.documentNo }}</span>
+            <template v-if="docsLoading">
+              <div class="doc-loading">正在加载文档…</div>
+            </template>
+            <template v-else>
+              <div v-if="docsError" class="blank-state error-state" role="alert">
+                文档加载失败：{{ docsError }}
+                <button type="button" class="ghost-btn clear-filter-btn" @click="loadDocs()">重新加载</button>
+              </div>
+              <div v-if="!docs.items.length && !docsError" class="blank-state">
+                {{ docQuery || docType || docStatus || docOrigin || docValidity ? '没有匹配的文档' : '该知识库还没有文档' }}
+                <button v-if="docQuery || docType || docStatus || docOrigin || docValidity" type="button" class="ghost-btn clear-filter-btn" @click="clearDocFilters">清空筛选</button>
+                <button v-else-if="canEdit" type="button" class="primary-btn empty-upload-btn" @click="openUpload">＋ 添加文档</button>
+              </div>
+              <div v-if="docs.items.length" class="doc-grid" :class="{ list: docView === 'list' }">
+                <article
+                  v-for="doc in docs.items"
+                  :key="doc.documentId"
+                  class="doc-card"
+                  :class="{ selected: batchMode && batchSelectedIds.includes(doc.documentId), uploading: isActiveDoc(doc) }"
+                  tabindex="0"
+                  role="button"
+                  @click="batchMode ? (doc.editable && toggleBatchDoc(doc.documentId)) : openDetail(doc)"
+                  @keydown.enter.prevent="batchMode ? (doc.editable && toggleBatchDoc(doc.documentId)) : openDetail(doc)"
+                >
+                  <div class="doc-card-top">
+                    <button
+                      v-if="batchMode"
+                      type="button"
+                      class="batch-check"
+                      role="checkbox"
+                      :aria-checked="batchSelectedIds.includes(doc.documentId)"
+                      :disabled="!doc.editable"
+                      :title="doc.editable ? '选择文档' : '采集入库文档不可批量操作'"
+                      @click.stop="doc.editable && toggleBatchDoc(doc.documentId)"
+                    >{{ batchSelectedIds.includes(doc.documentId) ? '✓' : '' }}</button>
+                    <span class="file-badge" :class="fileKind(doc).cls">{{ fileKind(doc).label }}</span>
+                    <div class="doc-card-heading">
+                      <h3 :title="doc.title">{{ doc.title }}</h3>
+                      <div class="doc-tags">
+                        <span class="status-tag" :class="`status-${docIndexView(doc).tone}`" :title="docIndexView(doc).note || docIndexView(doc).label">
+                          <span v-if="isActiveDoc(doc)" class="status-dot"></span>{{ docIndexView(doc).label }}
+                        </span>
+                        <span v-if="docIndexView(doc).note" class="mini-tag">{{ docIndexView(doc).note }}</span>
+                        <span v-if="doc.region" class="mini-tag">{{ doc.region }}</span>
+                        <span v-if="doc.category && doc.category !== (doc.origin === 'upload' ? '用户上传' : '采集入库')" class="mini-tag">{{ doc.category }}</span>
+                        <span v-if="doc.documentNo" class="mini-tag">{{ doc.documentNo }}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <p class="doc-snippet">{{ doc.snippet || (isActiveDoc(doc) ? '正在后台解析并生成索引，请稍候…' : '（暂无正文摘要）') }}</p>
-                <p v-if="doc.status === 'FAILED' && doc.errorMessage" class="doc-error" :title="doc.errorMessage">{{ doc.errorMessage }}</p>
-                <div class="doc-card-foot">
-                  <span>{{ formatDate(doc.publishDate || doc.observedAt) }}</span>
-                  <span class="doc-foot-right">
-                    <span>{{ doc.chunks }} 个片段</span>
-                    <template v-if="doc.editable && !batchMode">
-                      <button
-                        v-if="isActiveDoc(doc)"
-                        type="button"
-                        class="card-action"
-                        :disabled="docActionBusy === doc.documentId"
-                        @click.stop="cancelDocument(doc)"
-                      >取消</button>
-                      <button
-                        v-else
-                        type="button"
-                        class="card-action"
-                        :disabled="docActionBusy === doc.documentId"
-                        @click.stop="reparseDocument(doc)"
-                      >重新解析</button>
-                      <button
-                        type="button"
-                        class="card-action danger"
-                        :disabled="docActionBusy === doc.documentId"
-                        @click.stop="deleteDocument(doc)"
-                      >删除</button>
-                    </template>
-                  </span>
-                </div>
-              </article>
-            </div>
+                  <p class="doc-snippet">{{ doc.snippet || (isActiveDoc(doc) ? '正在后台解析并生成索引，请稍候…' : '（暂无正文摘要）') }}</p>
+                  <p v-if="doc.status === 'FAILED' && doc.errorMessage" class="doc-error" :title="doc.errorMessage">{{ doc.errorMessage }}</p>
+                  <div class="doc-card-foot">
+                    <span class="doc-foot-left">
+                      <span class="doc-origin">{{ doc.origin === 'upload' ? '用户上传' : '采集入库' }}</span>
+                      <span>更新 {{ formatDateTime(doc.observedAt) }}</span>
+                    </span>
+                    <span class="doc-foot-right">
+                      <span class="doc-chunk-count">{{ doc.chunks }} 个片段</span>
+                      <span v-if="canEdit && doc.editable && !batchMode" class="doc-card-actions">
+                        <button
+                          v-if="isActiveDoc(doc)"
+                          type="button"
+                          class="card-action"
+                          :disabled="docActionBusy === doc.documentId"
+                          @click.stop="cancelDocument(doc)"
+                        >取消</button>
+                        <button
+                          v-else
+                          type="button"
+                          class="card-action"
+                          :disabled="docActionBusy === doc.documentId"
+                          @click.stop="reparseDocument(doc)"
+                        >重新解析</button>
+                        <button
+                          type="button"
+                          class="card-action danger"
+                          :disabled="docActionBusy === doc.documentId"
+                          @click.stop="deleteDocument(doc)"
+                        >删除</button>
+                      </span>
+                    </span>
+                  </div>
+                </article>
+              </div>
+            </template>
 
             <div v-if="docs.total > docs.size" class="pager">
               <button type="button" class="ghost-btn" :disabled="docs.page <= 1" @click="docPage = docs.page - 1">上一页</button>
@@ -281,17 +395,18 @@
                 <div v-if="!members.length" class="blank-state compact">暂无成员</div>
                 <div v-for="m in members" :key="m.userId" class="member-row">
                   <span class="member-id">{{ m.userId }}</span>
-                  <select
+                  <ElSelect
                     v-if="canManage"
-                    class="tool-select"
-                    :value="m.role"
+                    class="ep-select member-role-select"
+                    :model-value="m.role"
                     :disabled="memberBusy === m.userId"
-                    @change="changeMemberRole(m.userId, $event.target.value)"
+                    aria-label="成员角色"
+                    @change="(role) => changeMemberRole(m.userId, role)"
                   >
-                    <option value="OWNER">OWNER</option>
-                    <option value="EDITOR">EDITOR</option>
-                    <option value="VIEWER">VIEWER</option>
-                  </select>
+                    <ElOption label="OWNER" value="OWNER" />
+                    <ElOption label="EDITOR" value="EDITOR" />
+                    <ElOption label="VIEWER" value="VIEWER" />
+                  </ElSelect>
                   <span v-else class="mini-tag">{{ roleLabel(m.role) }}</span>
                   <button
                     v-if="canManage"
@@ -303,11 +418,11 @@
                 </div>
                 <div v-if="canManage" class="add-member-row">
                   <input v-model.trim="newMemberId" class="tool-input" placeholder="成员用户 ID（UUID）" />
-                  <select v-model="newMemberRole" class="tool-select">
-                    <option value="VIEWER">VIEWER</option>
-                    <option value="EDITOR">EDITOR</option>
-                    <option value="OWNER">OWNER</option>
-                  </select>
+                  <ElSelect v-model="newMemberRole" class="ep-select add-member-role-select" aria-label="新成员角色">
+                    <ElOption label="VIEWER" value="VIEWER" />
+                    <ElOption label="EDITOR" value="EDITOR" />
+                    <ElOption label="OWNER" value="OWNER" />
+                  </ElSelect>
                   <button type="button" class="primary-btn" :disabled="memberBusy === 'add' || !newMemberId" @click="addMember">
                     {{ memberBusy === 'add' ? '添加中…' : '添加成员' }}
                   </button>
@@ -328,16 +443,16 @@
             </div>
             <div v-if="evalError" class="alert error">{{ evalError }}</div>
             <div class="eval-form">
-              <label><span>评测题集</span>
-                <select v-model="evalDataset" class="tool-select" :disabled="!canEdit || evalStarting">
-                  <option v-for="d in evalDatasets" :key="d.id" :value="d.id">{{ d.name }}（{{ d.qaCount }} 题<template v-if="d.difficultyCounts"> · 简单 {{ d.difficultyCounts.easy || 0 }} / 中等 {{ d.difficultyCounts.medium || 0 }} / 困难 {{ d.difficultyCounts.hard || 0 }}</template>）</option>
-                </select>
-              </label>
-              <label><span>模型</span>
-                <select v-model="evalModel" class="tool-select" :disabled="!canEdit || evalStarting">
-                  <option v-for="m in evalModels" :key="m.id" :value="m.id">{{ m.label }}</option>
-                </select>
-              </label>
+              <div class="eval-field"><span>评测题集</span>
+                <ElSelect v-model="evalDataset" class="ep-select eval-dataset-select" :disabled="!canEdit || evalStarting" aria-label="评测题集">
+                  <ElOption v-for="d in evalDatasets" :key="d.id" :label="datasetOptionLabel(d)" :value="d.id" />
+                </ElSelect>
+              </div>
+              <div class="eval-field"><span>模型</span>
+                <ElSelect v-model="evalModel" class="ep-select eval-model-select" :disabled="!canEdit || evalStarting" aria-label="模型">
+                  <ElOption v-for="m in evalModels" :key="m.id" :label="m.label" :value="m.id" />
+                </ElSelect>
+              </div>
               <label><span>基准日（可选）</span>
                 <input v-model="evalAsOf" type="date" class="tool-input" :disabled="!canEdit || evalStarting" />
               </label>
@@ -468,13 +583,13 @@
                 <span>描述</span>
                 <textarea v-model.trim="editDesc" class="tool-input textarea" maxlength="500" rows="3" :disabled="!canManage"></textarea>
               </label>
-              <label>
+              <div class="form-field">
                 <span>可见性</span>
-                <select v-model="editVisibility" class="tool-select" :disabled="!canManage || activeKb.isDefault">
-                  <option value="PRIVATE">私有（仅成员可见）</option>
-                  <option value="PUBLIC">公开（所有访客可读）</option>
-                </select>
-              </label>
+                <ElSelect v-model="editVisibility" class="ep-select" :disabled="!canManage || activeKb.isDefault" aria-label="可见性">
+                  <ElOption label="私有（仅成员可见）" value="PRIVATE" />
+                  <ElOption label="公开（所有访客可读）" value="PUBLIC" />
+                </ElSelect>
+              </div>
               <div class="settings-actions">
                 <button v-if="canManage" type="button" class="primary-btn" :disabled="saving" @click="saveSettings">
                   {{ saving ? '保存中…' : '保存设置' }}
@@ -519,13 +634,14 @@
       </div>
     </div>
 
-    <!-- 上传文档弹窗 -->
+    <!-- 上传文档弹窗：多选/拖拽，目标库在打开时固定 -->
     <div v-if="showUpload" class="modal-mask" @click.self="closeUpload">
-      <div class="modal-card" role="dialog" aria-modal="true" aria-label="添加文档">
+      <div class="modal-card upload-dialog" role="dialog" aria-modal="true" aria-label="添加文档">
         <div class="modal-head">
-          <h2>添加文档 · {{ activeKb?.name }}</h2>
-          <button type="button" class="icon-btn" aria-label="关闭" :disabled="uploading" @click="closeUpload">×</button>
+          <h2>添加文档 · {{ uploadTargetKb?.name || activeKb?.name }}</h2>
+          <button type="button" class="icon-btn" aria-label="关闭" @click="closeUpload">×</button>
         </div>
+        <p class="upload-target-hint">目标知识库固定为「{{ uploadTargetKb?.name }}」，提交后切换知识库或页面不影响任务继续处理。</p>
         <div
           class="upload-drop"
           :class="{ over: dragOver }"
@@ -537,33 +653,45 @@
             ref="fileInput"
             class="file-input"
             type="file"
+            multiple
             accept=".txt,.md,.docx,.pdf"
-            aria-label="选择要上传的文档"
-            :disabled="uploading"
+            aria-label="选择要上传的文档（可多选）"
             @change="onFileChange"
           />
-          <div v-if="!uploadFile" class="upload-placeholder">
+          <div class="upload-placeholder">
             <strong>点击选择文件，或将文件拖拽到此处</strong>
-            <span>支持 txt、md、docx、pdf，单文件不超过 20MB</span>
-          </div>
-          <div v-else class="upload-placeholder">
-            <strong>{{ uploadFile.name }}</strong>
-            <span>{{ formatSize(uploadFile.size) }} · 点击更换文件</span>
+            <span>支持多选 txt、md、docx、pdf，单文件不超过 20MB；逐个反馈格式与大小校验结果</span>
           </div>
         </div>
-        <label class="field">
-          <span>文档标题（可选）</span>
-          <input v-model.trim="uploadTitle" class="tool-input" maxlength="200" placeholder="默认取文件内标题或文件名" :disabled="uploading" />
+        <div v-if="uploadEntries.length" class="upload-entries" aria-label="待上传文件列表">
+          <div
+            v-for="entry in uploadEntries"
+            :key="entry.key"
+            class="upload-entry"
+            :class="{ invalid: entry.error }"
+          >
+            <div class="upload-entry-info">
+              <strong :title="entry.file.name">{{ entry.file.name }}</strong>
+              <span>{{ formatSize(entry.file.size) }}</span>
+            </div>
+            <span v-if="entry.error" class="upload-entry-error" role="alert">{{ entry.error }}</span>
+            <span v-else class="upload-entry-ok">待提交</span>
+            <button type="button" class="card-action danger" @click="removeUploadEntry(entry.key)">移除</button>
+          </div>
+        </div>
+        <label v-if="validUploadEntries.length === 1" class="field">
+          <span>文档标题（可选，仅单文件时生效）</span>
+          <input v-model.trim="uploadTitle" class="tool-input" maxlength="200" placeholder="默认取文件内标题或文件名" />
         </label>
         <p class="muted">
-          上传后立即进入后台解析队列：自动完成文本提取、结构分块与向量化并发布到当前知识库，状态会自动刷新，无需停留在弹窗等待。
+          上传后立即进入后台解析队列：自动完成文本提取、结构分块与向量化并发布到目标知识库。可在「上传任务」面板查看传输进度、后台处理状态与失败原因。
           PDF 需为文本型 PDF；扫描件/图片型 PDF 暂不支持 OCR。
         </p>
         <div v-if="uploadError" class="alert error" role="alert">{{ uploadError }}</div>
         <div class="modal-actions">
-          <button type="button" class="ghost-btn" :disabled="uploading" @click="closeUpload">取消</button>
-          <button type="button" class="primary-btn" :disabled="uploading || !uploadFile" @click="submitUpload">
-            {{ uploading ? '上传解析中…' : '上传并发布' }}
+          <button type="button" class="ghost-btn" @click="closeUpload">取消</button>
+          <button type="button" class="primary-btn" :disabled="!validUploadEntries.length" @click="submitUpload">
+            {{ validUploadEntries.length ? `上传并发布（${validUploadEntries.length}）` : '上传并发布' }}
           </button>
         </div>
       </div>
@@ -582,6 +710,7 @@
           <div v-if="detailError" class="alert error" role="alert">{{ detailError }}</div>
           <div class="detail-meta-grid">
             <div><span>状态</span><strong><span class="status-tag" :class="statusMeta(detail.status).cls">{{ statusMeta(detail.status).label }}</span></strong></div>
+            <div><span>索引状态</span><strong><span class="status-tag" :class="`status-${detailIndexView.tone}`">{{ detailIndexView.label }}</span></strong></div>
             <div><span>来源</span><strong>{{ detail.origin === 'upload' ? '用户上传' : '采集入库' }}</strong></div>
             <div><span>文件名</span><strong>{{ detail.fileName || '—' }}</strong></div>
             <div><span>文号</span><strong>{{ detail.documentNo || '—' }}</strong></div>
@@ -590,11 +719,11 @@
             <div><span>发布日期</span><strong>{{ detail.publishDate || '—' }}</strong></div>
             <div><span>实施日期</span><strong>{{ detail.implementationDate || '—' }}</strong></div>
             <div><span>分块</span><strong>{{ detail.chunkCount }}（启用 {{ detail.enabledChunkCount }}）</strong></div>
-            <div><span>最近任务</span><strong>{{ detail.taskStatus || '—' }}{{ detail.attempts ? ` · 第 ${detail.attempts} 次` : '' }}</strong></div>
+            <div><span>最近任务</span><strong>{{ taskStatusLabel(detail.taskStatus) }}{{ detail.attempts ? ` · 第 ${detail.attempts} 次` : '' }}</strong></div>
           </div>
           <p v-if="detail.status === 'FAILED' && detail.errorMessage" class="doc-error detail-error">{{ detail.errorMessage }}</p>
           <div class="detail-actions">
-            <button v-if="detail.versionId && detail.status === 'COMPLETED'" type="button" class="ghost-btn" @click="previewDetail">查看原文</button>
+            <button v-if="detail.versionId && detail.enabledChunkCount > 0" type="button" class="ghost-btn" @click="previewDetail">查看原文</button>
             <button type="button" class="ghost-btn" :disabled="chunksLoading || detailLoading" @click="reloadDetail">刷新详情</button>
             <button v-if="detailCanEdit && detail.status !== 'PENDING' && detail.status !== 'PROCESSING'" type="button" class="ghost-btn" @click="reparseFromDetail">重新解析</button>
             <button v-if="detailCanEdit" type="button" class="ghost-btn danger" @click="deleteFromDetail">删除文档</button>
@@ -684,16 +813,19 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useHead } from '@vueuse/head'
+import { ElSelect, ElOption } from 'element-plus'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/option/style/css'
 import {
   getCurrentUser,
   getSelectedKbIds,
   setSelectedKbIds,
+  replaceSelectedKbIdsAfterInvalidation,
   listKnowledgeBases,
   listKnowledgeBaseDocuments,
-  uploadKnowledgeDocument,
   getEvaluationDatasets,
   listEvaluations,
   startEvaluation,
@@ -718,14 +850,20 @@ import {
   removeKbMember,
   getDocumentPreview
 } from '../api'
+import {
+  docListIndexView,
+  docDetailIndexView,
+  formatSize,
+  groupKnowledgeBases,
+  uploadFileProblem,
+  isActiveStatus
+} from '../utils/kbWorkbench.js'
+import { uploadTaskState, enqueueUploads, syncUploadTasksAccount } from '../stores/uploadTasks.js'
 
 useHead({
   title: '知识库管理 - 政策通',
   meta: [{ name: 'description', content: '管理知识库、文档、成员与问答检索范围' }]
 })
-
-const ALLOWED_UPLOAD_EXTENSIONS = ['txt', 'md', 'docx', 'pdf']
-const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 const router = useRouter()
 const user = ref(null)
@@ -739,6 +877,59 @@ const notice = ref('')
 
 const docs = ref({ items: [], total: 0, page: 1, size: 24, pages: 0 })
 const docsLoading = ref(false)
+const docsError = ref('')
+const sideOpen = ref(false)
+const KB_PANEL_WIDTH_KEY = 'policy_kb_panel_width_v1'
+function readKbPanelWidth() {
+  try {
+    const value = Number(window.localStorage.getItem(KB_PANEL_WIDTH_KEY))
+    return Number.isFinite(value) && value >= 200 && value <= 360 ? Math.round(value) : 232
+  } catch { return 232 }
+}
+const kbPanelWidth = ref(readKbPanelWidth())
+const kbPanelResizing = ref(false)
+const kbWorkspaceStyle = computed(() => ({ '--kb-side-width': `${kbPanelWidth.value}px` }))
+let kbPanelDrag = null
+function clampKbPanelWidth(value) {
+  return Math.min(360, Math.max(200, Math.round(value)))
+}
+function persistKbPanelWidth() {
+  try { window.localStorage.setItem(KB_PANEL_WIDTH_KEY, String(kbPanelWidth.value)) } catch { /* ignore */ }
+}
+function onKbPanelResizeMove(event) {
+  if (!kbPanelDrag) return
+  kbPanelWidth.value = clampKbPanelWidth(kbPanelDrag.startWidth + (event.clientX - kbPanelDrag.startX))
+}
+function stopKbPanelResize() {
+  if (!kbPanelDrag) return
+  kbPanelDrag = null
+  kbPanelResizing.value = false
+  document.body.style.userSelect = ''
+  document.body.style.cursor = ''
+  window.removeEventListener('pointermove', onKbPanelResizeMove)
+  window.removeEventListener('pointerup', stopKbPanelResize)
+  window.removeEventListener('pointercancel', stopKbPanelResize)
+  persistKbPanelWidth()
+}
+function startKbPanelResize(event) {
+  if (event.button !== undefined && event.button !== 0) return
+  kbPanelDrag = { startX: event.clientX, startWidth: kbPanelWidth.value }
+  kbPanelResizing.value = true
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = 'col-resize'
+  window.addEventListener('pointermove', onKbPanelResizeMove)
+  window.addEventListener('pointerup', stopKbPanelResize)
+  window.addEventListener('pointercancel', stopKbPanelResize)
+}
+function resetKbPanelWidth() {
+  stopKbPanelResize()
+  kbPanelWidth.value = 232
+  try { window.localStorage.removeItem(KB_PANEL_WIDTH_KEY) } catch { /* ignore */ }
+}
+function nudgeKbPanelWidth(delta) {
+  kbPanelWidth.value = clampKbPanelWidth(kbPanelWidth.value + delta)
+  persistKbPanelWidth()
+}
 const docQuery = ref('')
 const docSort = ref('updated')
 const docType = ref('')
@@ -747,6 +938,7 @@ const docOrigin = ref('')
 const docValidity = ref('')
 const docPage = ref(1)
 const docView = ref('grid')
+const filterOpen = ref(false)
 const batchMode = ref(false)
 const batchSelectedIds = ref([])
 const docActionBusy = ref('')
@@ -768,11 +960,12 @@ const creating = ref(false)
 
 const showUpload = ref(false)
 const fileInput = ref(null)
-const uploadFile = ref(null)
+const uploadTargetKb = ref(null)
+const uploadEntries = ref([])
 const uploadTitle = ref('')
-const uploading = ref(false)
 const uploadError = ref('')
 const dragOver = ref(false)
+let uploadEntrySeq = 0
 
 const editName = ref('')
 const editDesc = ref('')
@@ -823,6 +1016,19 @@ const canManage = computed(() => user.value?.role === 'ADMIN' || activeKb.value?
 const canEdit = computed(() => user.value?.role === 'ADMIN'
   || activeKb.value?.role === 'OWNER' || activeKb.value?.role === 'EDITOR')
 const detailCanEdit = computed(() => canEdit.value && detail.value?.editable === true)
+const groupedKbs = computed(() => groupKnowledgeBases(kbs.value))
+const activeFilterCount = computed(() =>
+  [docType.value, docStatus.value, docOrigin.value, docValidity.value].filter(Boolean).length)
+const validUploadEntries = computed(() => uploadEntries.value.filter((entry) => !entry.error))
+const detailIndexView = computed(() => docDetailIndexView(detail.value || {}))
+
+function datasetOptionLabel(dataset) {
+  const counts = dataset?.difficultyCounts
+  const extra = counts
+    ? ` · 简单 ${counts.easy || 0} / 中等 ${counts.medium || 0} / 困难 ${counts.hard || 0}`
+    : ''
+  return `${dataset?.name || ''}（${dataset?.qaCount || 0} 题${extra}）`
+}
 
 function roleLabel(role) {
   return { OWNER: '所有者', EDITOR: '编辑者', VIEWER: '只读', ADMIN: '管理员', USER: '普通用户' }[role] || role || '只读'
@@ -854,13 +1060,6 @@ function formatDate(value) {
   return text.length >= 10 ? text.slice(0, 10) : text
 }
 
-function formatSize(bytes) {
-  if (!Number.isFinite(bytes)) return ''
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
-
 function fileKind(doc) {
   const type = String(doc.fileType || '').toLowerCase()
   if (type === 'pdf') return { label: 'PDF', cls: 'pdf' }
@@ -869,12 +1068,12 @@ function fileKind(doc) {
   if (type === 'ppt') return { label: 'PPT', cls: 'pol' }
   if (type === 'md') return { label: 'MD', cls: 'doc' }
   if (type === 'txt') return { label: 'TXT', cls: 'html' }
-  if (type === 'html') return { label: '网页', cls: 'html' }
+  if (type === 'html') return { label: 'MD', cls: 'doc' }
   const url = String(doc.url || '').toLowerCase()
   if (url.includes('.pdf')) return { label: 'PDF', cls: 'pdf' }
   if (/\.docx?/.test(url)) return { label: 'DOC', cls: 'doc' }
   if (/\.(xlsx?|csv)/.test(url)) return { label: 'XLS', cls: 'xls' }
-  return { label: '网页', cls: 'html' }
+  return { label: 'MD', cls: 'doc' }
 }
 
 function statusMeta(status) {
@@ -887,8 +1086,27 @@ function statusMeta(status) {
   }[status] || { label: status || '已完成', cls: 'completed' }
 }
 
+function docIndexView(doc) {
+  return docListIndexView(doc)
+}
+
+function taskStatusLabel(status) {
+  return {
+    PENDING: '待处理',
+    PROCESSING: '处理中',
+    COMPLETED: '已完成',
+    FAILED: '失败',
+    CANCELLED: '已取消'
+  }[status] || '—'
+}
+
 function isActiveDoc(doc) {
-  return doc?.status === 'PENDING' || doc?.status === 'PROCESSING'
+  return isActiveStatus(doc?.status)
+}
+
+function noticeDroppedSelection(dropped) {
+  if (!dropped?.length) return
+  notice.value = '部分已选知识库已失效或无访问权限，已移出问答范围，请重新选择检索范围'
 }
 
 async function init() {
@@ -899,10 +1117,15 @@ async function init() {
       const current = await getCurrentUser()
       user.value = current && current.id ? current : null
     } catch { user.value = null }
+    if (user.value?.id) syncUploadTasksAccount(user.value.id).catch(() => {})
     kbs.value = await listKnowledgeBases()
     const visible = new Set(kbs.value.map((kb) => kb.id))
-    selectedIds.value = getSelectedKbIds().filter((id) => visible.has(id))
-    setSelectedKbIds(selectedIds.value)
+    const previousSelected = getSelectedKbIds()
+    const dropped = previousSelected.filter((id) => !visible.has(id))
+    const kept = previousSelected.filter((id) => visible.has(id))
+    // 只有确实移除了失效知识库时才写回并标记“待确认新范围”；普通刷新不改动用户范围与确认状态。
+    selectedIds.value = dropped.length ? replaceSelectedKbIdsAfterInvalidation(kept, dropped.length) : kept
+    noticeDroppedSelection(dropped)
     if (!activeKbId.value || !visible.has(activeKbId.value)) {
       const defaultKb = kbs.value.find((kb) => kb.isDefault)
       activeKbId.value = defaultKb?.id || kbs.value[0]?.id || ''
@@ -922,8 +1145,12 @@ async function init() {
 async function refreshKbs() {
   kbs.value = await listKnowledgeBases()
   const visible = new Set(kbs.value.map((kb) => kb.id))
-  selectedIds.value = selectedIds.value.filter((id) => visible.has(id))
-  setSelectedKbIds(selectedIds.value)
+  const dropped = selectedIds.value.filter((id) => !visible.has(id))
+  if (dropped.length) {
+    const kept = selectedIds.value.filter((id) => visible.has(id))
+    selectedIds.value = replaceSelectedKbIdsAfterInvalidation(kept, dropped.length)
+    noticeDroppedSelection(dropped)
+  }
   if (!activeKbId.value || !visible.has(activeKbId.value)) {
     activeKbId.value = kbs.value.find((kb) => kb.isDefault)?.id || kbs.value[0]?.id || ''
   }
@@ -931,9 +1158,11 @@ async function refreshKbs() {
 }
 
 function selectKb(id) {
+  sideOpen.value = false
   if (activeKbId.value === id) return
   activeKbId.value = id
   activeTab.value = 'docs'
+  filterOpen.value = false
   clearDocFilters()
   batchMode.value = false
   batchSelectedIds.value = []
@@ -984,9 +1213,11 @@ function schedulePoll(items) {
 async function loadDocs(silent = false) {
   if (!activeKbId.value) return
   const requestId = ++docsRequestId
+  const targetKbId = activeKbId.value
   if (!silent) docsLoading.value = true
+  if (!silent) docsError.value = ''
   try {
-    const result = await listKnowledgeBaseDocuments(activeKbId.value, {
+    const result = await listKnowledgeBaseDocuments(targetKbId, {
       query: docQuery.value,
       sort: docSort.value,
       type: docType.value,
@@ -997,6 +1228,7 @@ async function loadDocs(silent = false) {
       size: 24
     })
     if (requestId !== docsRequestId) return
+    docsError.value = ''
     docs.value = {
       items: result.items || [],
       total: result.total || 0,
@@ -1011,7 +1243,13 @@ async function loadDocs(silent = false) {
     }
     schedulePoll(result.items || [])
   } catch (e) {
-    if (requestId === docsRequestId && !silent) fail(e, '加载文档失败')
+    if (requestId === docsRequestId) {
+      const status = e?.response?.status
+      if (!silent || status === 401 || status === 403 || status === 404) {
+        docsError.value = messageOf(e, '加载文档失败')
+      }
+      if (!silent) error.value = ''
+    }
   } finally {
     if (requestId === docsRequestId && !silent) docsLoading.value = false
   }
@@ -1050,6 +1288,25 @@ watch(activeTab, (tab) => {
   else if (tab === 'evaluation') loadEvaluationData()
   else syncSettings()
 })
+
+let taskRefreshTimer = null
+watch(() => uploadTaskState.listVersion, () => {
+  if (activeTab.value !== 'docs' || !activeKb.value) return
+  window.clearTimeout(taskRefreshTimer)
+  taskRefreshTimer = window.setTimeout(() => {
+    if (activeTab.value !== 'docs' || !activeKb.value) return
+    loadDocs(true)
+    refreshKbs().catch(() => {})
+  }, 300)
+})
+
+function askInActiveKb() {
+  const kb = activeKb.value
+  if (!kb) return
+  selectedIds.value = setSelectedKbIds([kb.id])
+  error.value = ''
+  router.push({ path: '/', query: { newChat: '1', kb: kb.id } })
+}
 
 function runStatusMeta(status) {
   return {
@@ -1200,81 +1457,92 @@ async function createKb() {
 }
 
 function openUpload() {
-  if (!canEdit.value) {
+  if (!canEdit.value || !activeKb.value) {
     error.value = '需要登录并拥有 OWNER 或 EDITOR 权限后才能上传文档'
     notice.value = ''
     return
   }
-  uploadFile.value = null
+  uploadTargetKb.value = {
+    id: activeKb.value.id,
+    name: activeKb.value.name,
+    role: activeKb.value.role
+  }
+  uploadEntries.value = []
   uploadTitle.value = ''
   uploadError.value = ''
   dragOver.value = false
   showUpload.value = true
-  if (fileInput.value) fileInput.value.value = ''
+  nextTick(() => { if (fileInput.value) fileInput.value.value = '' })
 }
 
 function closeUpload() {
-  if (uploading.value) return
   showUpload.value = false
   uploadError.value = ''
+  uploadEntries.value = []
+  uploadTitle.value = ''
 }
 
-function validateUploadFile(file) {
-  if (!file) return '请选择要上传的文件'
-  const name = String(file.name || '')
-  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : ''
-  if (!ALLOWED_UPLOAD_EXTENSIONS.includes(ext)) return '仅支持 txt、md、docx、pdf 文件'
-  if (file.size > MAX_UPLOAD_BYTES) return '文件大小不能超过 20MB'
-  if (file.size === 0) return '上传文件为空'
-  return ''
+function targetCanUpload() {
+  const kb = uploadTargetKb.value
+  if (!kb) return false
+  return user.value?.role === 'ADMIN' || ['OWNER', 'EDITOR'].includes(kb.role)
 }
 
-function pickFile(file) {
-  const problem = validateUploadFile(file)
-  if (problem) {
-    uploadError.value = problem
-    uploadFile.value = null
-    return
-  }
+function addUploadFiles(fileList) {
+  const incoming = Array.from(fileList || [])
+  if (!incoming.length) return
   uploadError.value = ''
-  uploadFile.value = file
-  if (!uploadTitle.value) uploadTitle.value = ''
+  for (const file of incoming) {
+    uploadEntries.value.push({
+      key: `upload-entry-${++uploadEntrySeq}`,
+      file,
+      error: uploadFileProblem(file)
+    })
+  }
+  if (fileInput.value) fileInput.value.value = ''
+}
+
+function removeUploadEntry(key) {
+  uploadEntries.value = uploadEntries.value.filter((entry) => entry.key !== key)
 }
 
 function onFileChange(event) {
-  pickFile(event.target.files?.[0])
+  addUploadFiles(event.target.files)
 }
 
 function onDrop(event) {
   dragOver.value = false
-  if (uploading.value) return
-  pickFile(event.dataTransfer?.files?.[0])
+  addUploadFiles(event.dataTransfer?.files)
 }
 
 async function submitUpload() {
-  if (!uploadFile.value || !activeKb.value) return
-  if (!canEdit.value) {
+  const kb = uploadTargetKb.value
+  if (!kb) return
+  if (!targetCanUpload()) {
     uploadError.value = '当前角色无上传权限'
     return
   }
-  uploading.value = true
+  const files = validUploadEntries.value.map((entry) => entry.file)
+  if (!files.length) {
+    uploadError.value = '请先选择有效的文件'
+    return
+  }
   uploadError.value = ''
   try {
-    const result = await uploadKnowledgeDocument(activeKb.value.id, uploadFile.value, uploadTitle.value)
-    showUpload.value = false
-    uploading.value = false
-    flash(result.duplicate
-      ? (result.status === 'COMPLETED' ? '知识库中已存在相同文件，已复用原文档' : `该文件已在队列中（${statusMeta(result.status).label}）`)
-      : `已提交解析任务「${result.title}」，完成后自动更新文档状态`)
-    await refreshKbs()
-    activeTab.value = 'docs'
-    clearDocFilters()
-    await loadDocs()
-  } catch (e) {
-    uploadError.value = messageOf(e, '上传失败，请稍后重试')
-  } finally {
-    uploading.value = false
+    if (user.value?.id && uploadTaskState.ownerId !== user.value.id) {
+      await syncUploadTasksAccount(user.value.id)
+    }
+  } catch { /* 账号同步失败不阻塞上传，服务端仍会校验权限 */ }
+  const added = enqueueUploads(kb, files, {
+    title: files.length === 1 ? uploadTitle.value : ''
+  })
+  if (!added.length) {
+    uploadError.value = '上传队列尚未就绪，请刷新页面后重试'
+    return
   }
+  const count = added.length
+  closeUpload()
+  flash(`已提交 ${count} 个文件到「${kb.name}」，可在「上传任务」面板查看进度`)
 }
 
 async function saveSettings() {
@@ -1647,12 +1915,10 @@ async function previewDetail() {
 }
 
 async function openPreview(doc) {
-  if (isActiveDoc(doc)) {
-    flash('文档尚未完成解析，暂时无法预览')
-    return
-  }
-  if (doc.status !== 'COMPLETED' || !doc.versionId) {
-    flash(doc.errorMessage || '文档当前状态无法预览')
+  const published = Boolean(doc?.versionId)
+    && (doc?.enabledChunkCount === undefined ? doc?.status === 'COMPLETED' : Number(doc.enabledChunkCount) > 0)
+  if (!published) {
+    flash(doc?.errorMessage || (isActiveDoc(doc) ? '文档尚未完成解析，暂时无法预览' : '文档当前状态无法预览'))
     return
   }
   previewOpen.value = true
@@ -1683,17 +1949,25 @@ function onKeydown(e) {
   else if (showCreate.value) showCreate.value = false
 }
 
+function handleAuthChanged() {
+  init()
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('policy-auth-changed', handleAuthChanged)
   init()
 })
 
 onBeforeUnmount(() => {
+  stopKbPanelResize()
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('policy-auth-changed', handleAuthChanged)
   window.clearTimeout(searchTimer)
   window.clearTimeout(pollTimer)
   window.clearTimeout(evalPollTimer)
   window.clearTimeout(flash.timer)
+  window.clearTimeout(taskRefreshTimer)
 })
 </script>
 
@@ -2099,4 +2373,369 @@ onBeforeUnmount(() => {
 .eval-answer pre { white-space: pre-wrap; word-break: break-word; background: #f8fafc; border-radius: 6px; padding: 8px; font-size: 11px; max-height: 260px; overflow: auto; margin: 6px 0 4px; }
 .mono { word-break: break-all; }
 @media (max-width: 860px) { .eval-metric-grid, .eval-difficulty-grid { grid-template-columns: 1fr 1fr; } .eval-report-table { overflow-x: auto; } .eval-report-row { min-width: 720px; } }
+
+/* 知识库工作台一期：分组、角色、索引状态、任务化上传与窄屏入口 */
+.kb-breadcrumb { flex-wrap: wrap; }
+.kb-side-toggle {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #dbe7ff;
+  background: #fff;
+  color: #2563eb;
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.kb-group-label {
+  margin: 8px 4px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  letter-spacing: 0.02em;
+}
+.kb-group-label:first-child { margin-top: 0; }
+.kb-list-role { font-size: 10px; color: #64748b; background: #eef2f7; border-radius: 4px; padding: 1px 4px; white-space: nowrap; }
+.kb-debug { font-size: 11px; color: #64748b; }
+.kb-debug summary { cursor: pointer; color: #64748b; }
+.kb-debug .mono { display: block; margin-top: 4px; font-size: 11px; }
+.kb-head-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex: 0 0 auto; }
+.ask-kb-btn { white-space: nowrap; }
+.doc-foot-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.doc-origin { color: #475569; }
+.doc-foot-right { flex-wrap: wrap; justify-content: flex-end; }
+.status-warning { background: #fff7ed; color: #c2410c; }
+.empty-upload-btn { margin-left: 10px; height: 32px; }
+.blank-state.error-state { color: #b91c1c; }
+.upload-dialog { width: min(560px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
+.upload-target-hint { margin: 0; font-size: 12px; color: #475569; line-height: 1.6; }
+.upload-entries { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.upload-entry { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid #e5e9f1; border-radius: 8px; background: #f8fafc; font-size: 12px; }
+.upload-entry.invalid { border-color: #fecaca; background: #fef2f2; }
+.upload-entry-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.upload-entry-info strong { font-size: 12.5px; font-weight: 600; color: #1e293b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-entry-info span { font-size: 11px; color: #64748b; }
+.upload-entry-error { color: #b91c1c; font-size: 11px; flex: 0 1 46%; line-height: 1.4; }
+.upload-entry-ok { color: #047857; font-size: 11px; white-space: nowrap; }
+@media (max-width: 860px) {
+  .kb-side-toggle { display: inline-flex; }
+  .kb-side-panel { display: none; width: 100%; flex: none; position: static; }
+  .kb-side-panel.mobile-open { display: block; }
+  .kb-workspace { flex-direction: column; padding: 12px 16px 40px; }
+  .kb-list { flex-direction: column; overflow-x: visible; }
+  .kb-list-item { width: 100%; white-space: normal; }
+  .kb-head-actions { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .kb-head-panel { flex-direction: column; align-items: stretch; }
+  .doc-toolbar { flex-wrap: wrap; }
+  .modal-mask { padding: 12px; }
+}
+
+
+/* ── 知识库工作台视觉整理（参考 WeKnora 文档工作台的信息层级，延续政策通蓝白体系） ── */
+.kb-page { --ctl-h: 36px; --line: #e8edf5; --muted: #64748b; --ink: #1e293b; background: #fff; }
+.kb-page button { font-family: inherit; cursor: pointer; }
+.kb-page button:disabled { cursor: not-allowed; }
+.kb-breadcrumb { padding: 12px 24px 0; font-size: 13px; gap: 7px; }
+.kb-workspace { padding: 14px 24px 44px; gap: 20px; align-items: flex-start; }
+
+/* 左侧库列表 */
+.kb-side-panel { width: 228px; flex: 0 0 228px; padding: 12px; background: #f8fafc; border: 1px solid var(--line); border-radius: 12px; }
+.side-head { padding: 0 4px 8px; }
+.side-head h2 { font-size: 12.5px; font-weight: 600; color: #64748b; letter-spacing: 0.02em; }
+.side-add { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid #dbe7ff; background: #fff; color: #2563eb; font-size: 12px; font-weight: 500; }
+.side-add:hover { background: #eff6ff; }
+.kb-group-label { margin: 10px 6px 4px; font-size: 11px; font-weight: 600; color: #94a3b8; }
+.kb-group-label:first-child { margin-top: 0; }
+.kb-list { gap: 2px; }
+.kb-list-item { min-height: 36px; padding: 0 9px; gap: 7px; border-radius: 8px; font-size: 13px; color: #334155; transition: background 0.15s, color 0.15s; }
+.kb-list-item:hover { background: #eef2f8; }
+.kb-list-item.active { background: #eaf1ff; color: #2563eb; font-weight: 600; }
+.kb-list-count { font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+.kb-list-role { font-size: 10px; color: #64748b; background: #eef2f7; border-radius: 4px; padding: 1px 5px; }
+.side-divider { background: #e8edf5; margin: 12px 0; }
+
+/* 库标题区 */
+.kb-head-panel { align-items: center; padding: 16px 18px; background: #fff; border: 1px solid var(--line); border-radius: 14px; margin-bottom: 2px; }
+.kb-title-line { gap: 8px; margin-bottom: 4px; }
+.kb-title-line h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; color: #0f172a; }
+.kb-desc { margin: 4px 0 0; font-size: 13px; color: var(--muted); line-height: 1.6; }
+.kb-head-meta { margin-top: 8px; gap: 12px; font-size: 12px; color: var(--muted); align-items: center; }
+.kb-debug { font-size: 11.5px; color: #94a3b8; }
+.kb-head-actions { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 0 auto; }
+.kb-head-actions .scope-toggle { height: var(--ctl-h); }
+.kb-head-actions .scope-toggle.on { background: #eaf1ff; border-color: #bfd7ff; color: #2563eb; }
+
+/* 页签 */
+.kb-tabs { gap: 24px; border-bottom: 1px solid #edf1f7; margin-bottom: 14px; padding: 0 2px; }
+.kb-tabs button { display: inline-flex; align-items: center; gap: 5px; padding: 10px 2px 11px; margin-bottom: -1px; font-size: 13.5px; color: #64748b; border-bottom: 2px solid transparent; }
+.kb-tabs button:hover { color: #1e293b; }
+.kb-tabs button.active { color: #2563eb; border-bottom-color: #2563eb; font-weight: 600; }
+.tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px; background: #f1f5f9; color: #64748b; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.kb-tabs button.active .tab-count { background: #eaf1ff; color: #2563eb; }
+
+/* 统一控件高度、边框和图标对齐 */
+.ghost-btn, .primary-btn, .tool-select, .tool-input {
+  height: var(--ctl-h); border-radius: 8px; font-size: 13px; box-sizing: border-box; line-height: 1;
+}
+.ghost-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 11px; border: 1px solid #e2e8f0; background: #fff; color: #334155;
+  font-weight: 500; white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.ghost-btn:hover:not(:disabled) { border-color: #cbd5e1; background: #f8fbff; color: #2563eb; }
+.ghost-btn:disabled { opacity: 0.5; }
+.ghost-btn.active { background: #eaf1ff; border-color: #bfd7ff; color: #2563eb; }
+.ghost-btn.small { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+.ghost-btn.danger { color: #b91c1c; border-color: #fecaca; }
+.ghost-btn.danger:hover:not(:disabled) { background: #fef2f2; color: #b91c1c; border-color: #fca5a5; }
+.primary-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 14px; border: 1px solid transparent; background: #2563eb; color: #fff;
+  font-weight: 600; white-space: nowrap; box-shadow: 0 1px 2px rgba(37, 99, 235, 0.18);
+  transition: background 0.15s;
+}
+.primary-btn:hover:not(:disabled) { background: #1d4ed8; }
+.primary-btn:disabled { opacity: 0.55; box-shadow: none; }
+.tool-select {
+  appearance: none; -webkit-appearance: none; height: var(--ctl-h); padding: 0 28px 0 10px; cursor: pointer;
+  border: 1px solid #e2e8f0; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 9px center / 12px; color: #334155; font-size: 13px;
+}
+.tool-select:hover { border-color: #cbd5e1; }
+.tool-select:focus, .tool-input:focus { outline: none; border-color: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.15); }
+.tool-input { border: 1px solid #e2e8f0; background: #fff; padding: 0 10px; color: #1e293b; outline: none; }
+.tool-select:disabled, .tool-input:disabled { background-color: #f8fafc; color: #64748b; cursor: not-allowed; }
+
+/* 文档工具栏：搜索/筛选/批量 左，排序/视图/刷新/添加 右 */
+.doc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.doc-toolbar-main { flex: 1 1 300px; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.doc-toolbar-side { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+.search-box { flex: 1 1 220px; max-width: 320px; min-width: 180px; height: var(--ctl-h); padding: 0 10px; gap: 6px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; color: #94a3b8; transition: border-color 0.15s, box-shadow 0.15s; }
+.search-box:focus-within { border-color: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.15); }
+.search-box .search-ico { flex: 0 0 auto; display: block; color: #94a3b8; }
+.search-box input { height: 100%; font-size: 13px; color: #1e293b; }
+.search-box input::placeholder { color: #94a3b8; }
+.doc-toolbar-side .tool-select { min-width: 126px; }
+.filter-count { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: #dbeafe; color: #2563eb; font-size: 10.5px; font-weight: 700; }
+.view-switch { display: inline-flex; align-items: center; gap: 2px; height: var(--ctl-h); padding: 2px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; overflow: visible; }
+.view-switch button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: none; border-radius: 6px; background: transparent; color: #94a3b8; font-size: 14px; transition: background 0.15s, color 0.15s; }
+.view-switch button:hover { color: #475569; background: #f1f5f9; }
+.view-switch button.active { background: #eaf1ff; color: #2563eb; }
+.tool-icon-btn { width: var(--ctl-h); padding: 0; flex: 0 0 var(--ctl-h); }
+
+/* 筛选面板 */
+.filter-panel { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 12px; background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; }
+.filter-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: 600; color: #64748b; }
+.filter-field .tool-select { width: 132px; height: 32px; font-size: 12.5px; border-radius: 7px; padding-left: 9px; }
+.filter-clear { height: 32px; }
+.batch-bar { margin-bottom: 12px; padding: 8px 12px; border: 1px solid #dbe7ff; border-radius: 8px; background: #f5f8ff; font-size: 12.5px; }
+.batch-bar .ghost-btn { height: 32px; font-size: 12.5px; }
+
+/* 文档卡片：参考 WeKnora 文件卡片层级，去掉厚重边框与拥挤标签 */
+.doc-grid { grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 14px; }
+.doc-card { min-height: 160px; padding: 14px 14px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; box-shadow: none; outline: none; transition: border-color 0.15s, box-shadow 0.15s; }
+.doc-card:hover { border-color: #bfd7ff; box-shadow: 0 6px 18px rgba(37, 99, 235, 0.07); }
+.doc-card:focus-visible { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+.doc-card-top { gap: 10px; }
+.file-badge { width: 36px; height: 36px; border-radius: 9px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.02em; }
+.file-badge.pdf { background: #fee2e2; color: #dc2626; }
+.file-badge.doc { background: #dbeafe; color: #2563eb; }
+.file-badge.xls { background: #dcfce7; color: #15803d; }
+.file-badge.pol { background: #fef3c7; color: #b45309; }
+.file-badge.html { background: #eef2f7; color: #475569; }
+.doc-card h3 { margin: 0; font-size: 13.5px; line-height: 1.5; font-weight: 600; color: var(--ink); }
+.doc-tags { margin-top: 5px; gap: 4px; align-items: center; }
+.status-tag { font-size: 10.5px; padding: 2px 6px; border-radius: 5px; line-height: 1.35; font-weight: 500; }
+.mini-tag { max-width: 132px; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; padding: 2px 6px; border-radius: 5px; background: #f4f6fa; color: #64748b; }
+.doc-snippet { margin: 8px 0 10px; min-height: 39px; font-size: 12px; line-height: 1.65; color: var(--muted); }
+.doc-error { margin: 0 0 8px; font-size: 11.5px; }
+.doc-card-foot { margin-top: auto; padding-top: 9px; border-top: 1px solid #f1f5f9; align-items: center; gap: 8px; flex-wrap: wrap; color: #94a3b8; font-size: 11px; }
+.doc-foot-left { gap: 6px; align-items: center; }
+.doc-origin { padding: 1px 6px; border-radius: 4px; background: #f1f5f9; color: #64748b; font-size: 10.5px; }
+.doc-foot-right { gap: 6px; align-items: center; }
+.card-action { font-size: 11.5px; padding: 0 4px; white-space: nowrap; }
+.doc-grid.list { gap: 8px; }
+.doc-grid.list .doc-card { min-height: 0; padding: 12px 14px; }
+.pager { margin-top: 20px; gap: 12px; font-size: 12.5px; }
+.pager .ghost-btn { height: 32px; padding: 0 12px; font-size: 12.5px; }
+.blank-state { padding: 36px 20px; border: 1px dashed #e2e8f0; border-radius: 12px; background: #fbfcfe; color: #64748b; font-size: 13px; text-align: center; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.blank-state.compact { padding: 18px; border-style: solid; background: #fbfcfe; }
+.doc-loading { padding: 30px 0; text-align: center; color: #94a3b8; font-size: 13px; }
+.empty-upload-btn { margin-left: 0; height: 32px; font-size: 12.5px; padding: 0 12px; }
+.clear-filter-btn { margin-left: 0; height: 32px; font-size: 12.5px; }
+
+@media (max-width: 860px) {
+  .kb-breadcrumb { padding: 10px 14px 0; }
+  .kb-workspace { padding: 12px 14px 36px; gap: 12px; }
+  .doc-toolbar-main, .doc-toolbar-side { flex-basis: 100%; }
+  .doc-toolbar-side { margin-left: 0; justify-content: flex-start; }
+  .doc-toolbar-side .sort-select { flex: 1 1 150px; }
+  .search-box { max-width: none; }
+  .filter-panel { gap: 8px; }
+  .filter-field { flex: 1 1 130px; }
+  .filter-field .tool-select { width: 100%; }
+  .doc-grid { grid-template-columns: 1fr; }
+}
+
+/* 卡片底部固定两行：来源/更新时间 与 片段数/操作；避免窄卡内换行错位 */
+.doc-card-foot { flex-direction: column; align-items: stretch; gap: 6px; }
+.doc-foot-left { display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px; }
+.doc-foot-right { display: flex; justify-content: space-between; align-items: center; flex-wrap: nowrap; width: 100%; gap: 8px; }
+.doc-card-actions { display: inline-flex; align-items: center; gap: 8px; }
+.doc-chunk-count { white-space: nowrap; }
+.doc-grid.list .doc-foot-left, .doc-grid.list .doc-foot-right { width: auto; justify-content: flex-end; }
+.doc-grid.list .doc-card-foot { flex-direction: column; align-items: flex-end; gap: 2px; }
+.kb-list-item.active .kb-dot, .kb-list-item.active .kb-dot.private { background: #2563eb; }
+
+/* 左侧知识库面板撑满可视高度：库列表可滚动，「问答范围」与使用提示固定在底部 */
+.kb-side-panel {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 62px);
+  min-height: 420px;
+  max-height: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: sticky;
+  top: 12px;
+  align-self: flex-start;
+}
+.kb-side-panel::-webkit-scrollbar { width: 4px; }
+.kb-side-panel::-webkit-scrollbar-thumb { background: #dfe6ef; border-radius: 999px; }
+.side-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px; margin-right: -2px; }
+.side-scroll::-webkit-scrollbar { width: 4px; }
+.side-scroll::-webkit-scrollbar-thumb { background: #dfe6ef; border-radius: 999px; }
+.side-bottom { flex: 0 0 auto; }
+.side-tip { margin-top: 12px; padding: 10px 11px; border-radius: 10px; background: #fff; border: 1px solid #e8edf5; color: #64748b; font-size: 11.5px; line-height: 1.65; }
+.side-tip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px; }
+.side-tip-head strong { display: block; margin-bottom: 0; color: #475569; font-size: 11.5px; font-weight: 600; }
+.side-tip-toggle { border: none; background: transparent; padding: 0; color: #94a3b8; font-size: 11px; cursor: pointer; }
+.side-tip-toggle:hover { color: #2563eb; }
+.side-tip p { margin: 0; }
+.side-tip-expand { margin-top: 12px; width: 100%; height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid #e8edf5; border-radius: 8px; background: #fff; color: #64748b; font-size: 11.5px; cursor: pointer; transition: border-color 0.15s, color 0.15s; }
+.side-tip-expand:hover { border-color: #bfd7ff; color: #2563eb; }
+@media (max-width: 860px) {
+  .kb-side-panel { height: auto; min-height: 0; overflow: visible; }
+  .side-scroll { overflow: visible; }
+  .side-tip, .side-tip-expand { display: none; }
+}
+
+/* 左侧知识库面板：对齐管理后台 Art Design Pro 卡片与 Element Plus 中性风格 */
+.kb-side-panel {
+  width: 232px;
+  flex: 0 0 232px;
+  padding: 0;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 8px;
+  height: calc(100vh - 62px);
+  min-height: 420px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  box-shadow: none;
+  position: sticky;
+  top: 12px;
+  align-self: flex-start;
+  display: flex;
+  flex-direction: column;
+}
+.side-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 8px 8px; margin: 0; }
+.side-head { padding: 0 0 8px; }
+.side-head h2 { font-size: 13px; font-weight: 600; color: #303133; letter-spacing: 0; }
+.side-add {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 28px; padding: 0 10px; border: 1px solid #dcdfe6; border-radius: 4px;
+  background: #fff; color: #606266; font-size: 12px; font-weight: 400;
+}
+.side-add:hover { color: #2563eb; border-color: #c6e2ff; background: #ecf5ff; }
+.kb-group-label { margin: 12px 8px 4px; font-size: 12px; font-weight: 400; color: #909399; letter-spacing: 0; }
+.kb-group-label:first-child { margin-top: 4px; }
+.kb-list { gap: 2px; }
+.kb-list-item {
+  min-height: 36px; padding: 0 8px; gap: 8px; border-radius: 6px;
+  color: #606266; font-size: 13px; font-weight: 400; transition: background 0.15s, color 0.15s;
+}
+.kb-list-item:hover { background: #f5f7fa; color: #303133; }
+.kb-list-item.active { background: #ecf5ff; color: #2563eb; font-weight: 500; }
+.kb-item-icon { flex: 0 0 auto; color: #909399; }
+.kb-list-item.active .kb-item-icon { color: #2563eb; }
+.kb-list-count { font-size: 12px; color: #909399; font-weight: 400; font-variant-numeric: tabular-nums; }
+.kb-list-role { font-size: 11px; color: #909399; background: transparent; border-radius: 0; padding: 0; }
+.side-bottom { flex: 0 0 auto; padding: 0 8px 12px; }
+.side-divider { margin: 8px 0; background: #ebeef5; }
+.scope-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.scope-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 2px 6px; border: 1px solid #e4e7ed; border-radius: 4px;
+  background: #f5f7fa; color: #606266; font-size: 12px; line-height: 1.5;
+}
+.scope-chip button { border: none; background: transparent; color: #909399; padding: 0 0 0 2px; font-size: 13px; line-height: 1; cursor: pointer; }
+.scope-chip button:hover { color: #2563eb; }
+.scope-hint { margin: 0; color: #909399; font-size: 12px; line-height: 1.6; }
+.side-empty { padding: 8px; color: #909399; font-size: 12px; }
+@media (max-width: 860px) {
+  .kb-side-panel { width: 100%; flex: none; height: auto; min-height: 0; overflow: visible; }
+}
+
+/* Element Plus 下拉框与弹窗细节修复 */
+.kb-page .ep-select { --el-component-size: 36px; width: 100%; }
+.kb-page .ep-select :deep(.el-select__wrapper) {
+  min-height: 36px; padding: 0 10px; border-radius: 8px; font-size: 13px;
+  background: #fff; box-shadow: 0 0 0 1px #e2e8f0 inset; transition: box-shadow 0.15s;
+}
+.kb-page .ep-select :deep(.el-select__wrapper.is-hovering:not(.is-focused)) { box-shadow: 0 0 0 1px #cbd5e1 inset; }
+.kb-page .ep-select :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 1px #60a5fa inset, 0 0 0 3px rgba(96, 165, 250, 0.15); }
+.kb-page .ep-select :deep(.el-select__placeholder), .kb-page .ep-select :deep(.el-select__selected-item) { color: #1e293b; }
+.kb-page .ep-select :deep(.el-select__caret) { color: #94a3b8; }
+.doc-toolbar-side .sort-select { width: 136px; flex: 0 0 136px; }
+.filter-field .ep-select { width: 132px; --el-component-size: 32px; }
+.filter-field .ep-select :deep(.el-select__wrapper) { min-height: 32px; border-radius: 7px; font-size: 12.5px; }
+.eval-form .eval-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: #475569; font-weight: 600; }
+.eval-form .eval-dataset-select { width: 300px; }
+.eval-form .eval-model-select { width: 170px; }
+.settings-form .form-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #475569; font-weight: 600; }
+.settings-form .ep-select { width: 100%; }
+.member-role-select { width: 108px; }
+.add-member-role-select { width: 120px; flex: 0 0 120px; }
+
+/* 弹窗/抽屉关闭按钮保持正圆居中，避免默认 padding 撑成椭圆 */
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  box-sizing: border-box; padding: 0; width: 28px; height: 28px; min-width: 28px; flex: 0 0 28px;
+  border-radius: 50%; line-height: 1; font-size: 17px;
+}
+/* 多行输入框恢复自然高度，避免被 .tool-input 的固定高度压扁 */
+.tool-input.textarea {
+  height: auto; min-height: 88px; padding: 8px 10px; line-height: 1.6; resize: vertical; box-sizing: border-box;
+}
+@media (max-width: 860px) {
+  .doc-toolbar-side .sort-select { flex: 1 1 150px; width: auto; }
+  .eval-form .eval-dataset-select, .eval-form .eval-model-select { width: 100%; min-width: 0; }
+  .filter-field .ep-select { width: 100%; }
+}
+
+/* 知识库面板宽度可拖拽；分割线悬停高亮并显示拖动手柄 */
+.kb-workspace { gap: 0; }
+.kb-side-panel { width: var(--kb-side-width, 232px); flex: 0 0 var(--kb-side-width, 232px); }
+.kb-panel-resizer {
+  flex: 0 0 20px; width: 20px; height: calc(100vh - 62px); min-height: 420px;
+  position: sticky; top: 12px; align-self: flex-start; z-index: 6;
+  cursor: col-resize; touch-action: none; outline: none;
+}
+.kb-panel-resizer::before {
+  content: ''; position: absolute; left: -1px; top: 0; bottom: 0; width: 2px;
+  background: transparent; transition: background 0.15s;
+}
+.kb-panel-resizer::after {
+  content: ''; position: absolute; left: -2px; top: 50%; width: 4px; height: 34px;
+  transform: translateY(-50%); border-radius: 999px; background: #cbd5e1;
+  opacity: 0; transition: opacity 0.15s, background 0.15s;
+}
+.kb-panel-resizer:hover::before, .kb-panel-resizer:focus-visible::before, .kb-panel-resizer.dragging::before { background: #93c5fd; }
+.kb-panel-resizer:hover::after, .kb-panel-resizer:focus-visible::after, .kb-panel-resizer.dragging::after { opacity: 1; background: #60a5fa; }
+@media (max-width: 860px) {
+  .kb-workspace { gap: 12px; }
+  .kb-side-panel { width: 100%; flex: none; }
+  .kb-panel-resizer { display: none; }
+}
 </style>

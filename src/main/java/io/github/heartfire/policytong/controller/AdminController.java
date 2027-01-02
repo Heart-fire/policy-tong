@@ -308,9 +308,11 @@ public class AdminController {
 
     @GetMapping("/objects")
     public ResponseEntity<byte[]> object(@RequestParam String key,
-                                         @RequestParam(defaultValue = "false") boolean download) {
+                                         @RequestParam(defaultValue = "false") boolean download,
+                                         @RequestParam(required = false) String name) {
         var read = adminService.readObject(key, download);
-        String encoded = URLEncoder.encode(read.filename(), StandardCharsets.UTF_8).replace("+", "%20");
+        String filename = AdminService.sanitizeDownloadName(name, read.filename());
+        String encoded = URLEncoder.encode(filename, StandardCharsets.UTF_8).replace("+", "%20");
         String disposition = (read.inline() ? "inline" : "attachment") + "; filename=\"download\"; filename*=UTF-8''" + encoded;
         MediaType type;
         try { type = MediaType.parseMediaType(read.contentType()); }
