@@ -111,6 +111,8 @@ class KnowledgeBaseIntegrationTest {
         insertDocument(KnowledgeBase.DEFAULT_ID, DEFAULT_DOC, "默认政策", "专属默认条款");
         kbRepository.create(PRIVATE_ID, "待删除库", "", KnowledgeBase.Visibility.PRIVATE, null);
         insertDocument(PRIVATE_ID, PRIVATE_DOC, "团队资料", "专属私有条款");
+        insertChunkRevision(DEFAULT_DOC, "默认政策旧稿");
+        insertChunkRevision(PRIVATE_DOC, "团队资料旧稿");
 
         kbRepository.markDeleting(PRIVATE_ID);
         kbRepository.purge(PRIVATE_ID);
@@ -120,6 +122,9 @@ class KnowledgeBaseIntegrationTest {
         assertEquals(1, count("SELECT count(*) FROM policy_corpus.t_policy_chunk"));
         assertEquals(1, count("SELECT count(*) FROM policy_corpus.t_policy_embedding"));
         assertEquals(1, count("SELECT count(*) FROM policy_corpus.t_document_index"));
+        // 分块修订记录随目标库一起清理，默认库修订记录保留。
+        assertEquals(0, count("SELECT count(*) FROM policy_corpus.t_policy_chunk_revision WHERE kb_id='" + PRIVATE_ID + "'"));
+        assertEquals(1, count("SELECT count(*) FROM policy_corpus.t_policy_chunk_revision WHERE document_id='" + DEFAULT_DOC + "'"));
         assertThrows(KbException.class, () -> {
             kbRepository.markDeleting(KnowledgeBase.DEFAULT_ID);
         });
@@ -172,6 +177,23 @@ class KnowledgeBaseIntegrationTest {
                 connection.rollback();
                 throw e;
             }
+        }
+    }
+
+    private static void insertChunkRevision(UUID documentId, String text) throws Exception {
+        try (Connection connection = connections.open();
+             PreparedStatement statement = connection.prepareStatement(
+                     "INSERT INTO policy_corpus.t_policy_chunk_revision"
+                             + "(id,chunk_id,version_id,document_id,kb_id,revision,text,context_header,is_enabled,editor_id,edit_note) "
+                             + "SELECT ?,c.id,c.version_id,d.id,d.kb_id,0,?,'',TRUE,'test','测试修订' "
+                             + "FROM policy_corpus.t_policy_chunk c "
+                             + "JOIN policy_corpus.t_policy_version v ON v.id=c.version_id "
+                             + "JOIN policy_corpus.t_policy_document d ON d.id=v.document_id "
+                             + "WHERE d.id=? LIMIT 1")) {
+            statement.setObject(1, UUID.randomUUID());
+            statement.setString(2, text);
+            statement.setObject(3, documentId);
+            assertEquals(1, statement.executeUpdate());
         }
     }
 

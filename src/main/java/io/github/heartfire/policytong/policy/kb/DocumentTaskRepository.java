@@ -253,8 +253,9 @@ public class DocumentTaskRepository {
                         WITH candidate AS (
                             SELECT id FROM policy_corpus.t_kb_document_task
                             WHERE attempts < max_attempts
+                              AND next_attempt_at <= clock_timestamp()
                               AND (status='PENDING' OR (status='RUNNING' AND lease_until < clock_timestamp()))
-                            ORDER BY created_at ASC
+                            ORDER BY next_attempt_at ASC, created_at ASC
                             LIMIT 1 FOR UPDATE SKIP LOCKED
                         )
                         UPDATE policy_corpus.t_kb_document_task t
@@ -283,60 +284,121 @@ public class DocumentTaskRepository {
         }
     }
 
-    public boolean markProcessing(UUID documentId) throws SQLException {
-        try (Connection connection = connections.open(); PreparedStatement statement = connection.prepareStatement("""
-                UPDATE policy_corpus.t_policy_document
-                SET status='PROCESSING', error_message='', updated_at=clock_timestamp()
-                WHERE id=? AND status IN ('PENDING','PROCESSING')
-                """)) {
-            statement.setObject(1, documentId);
-            return statement.executeUpdate() == 1;
-        }
-    }
-
-    public boolean renewLease(UUID taskId, String owner, Duration lease) throws SQLException {
-        try (Connection connection = connections.open(); PreparedStatement statement = connection.prepareStatement("""
-                UPDATE policy_corpus.t_kb_document_task
-                SET lease_until=clock_timestamp() + (? * interval '1 millisecond'), updated_at=clock_timestamp()
-                WHERE id=? AND status='RUNNING' AND lease_owner=?
-                """)) {
-            statement.setLong(1, Math.max(1000, lease.toMillis()));
-            statement.setObject(2, taskId);
-            statement.setString(3, owner);
-            return statement.executeUpdate() == 1;
-        }
-    }
-
-    public boolean isRunning(UUID taskId, UUID documentId) throws SQLException {
-        try (Connection connection = connections.open(); PreparedStatement statement = connection.prepareStatement("""
-                SELECT 1 FROM policy_corpus.t_kb_document_task t
-                JOIN policy_corpus.t_policy_document d ON d.id=t.document_id
-                WHERE t.id=? AND t.document_id=? AND t.status='RUNNING' AND d.status='PROCESSING'
-                """)) {
-            statement.setObject(1, taskId);
-            statement.setObject(2, documentId);
-            try (ResultSet result = statement.executeQuery()) {
-                return result.next();
-            }
-        }
-    }
-
-    public void completeTask(UUID taskId, UUID documentId) throws SQLException {
+    /** 执行前准备：校验 fencing，处理已取消/已由本任务发布的历史记录，然后标记文档处理中。 */
+    public String prepareExecution(Task task, String owner, String profileId) throws SQLException {
         try (Connection connection = connections.open()) {
             connection.setAutoCommit(false);
             try {
-                exec(connection, """
-                        UPDATE policy_corpus.t_kb_document_task
-                        SET status='COMPLETED', lease_owner='', lease_until=NULL, error_message='',
-                            finished_at=clock_timestamp(), updated_at=clock_timestamp()
-                        WHERE id=?
-                        """, taskId);
-                exec(connection, """
-                        UPDATE policy_corpus.t_policy_document
-                        SET status='COMPLETED', error_message='', updated_at=clock_timestamp()
-                        WHERE id=? AND status <> 'CANCELLED'
-                        """, documentId);
+                // 统一加锁顺序：文档 advisory 事务锁 -> 文档行 -> 任务行。
+                exec(connection, "SELECT pg_advisory_xact_lock(?)", task.documentId().getMostSignificantBits());
+                String docStatus = null;
+                try (PreparedStatement docStatement = connection.prepareStatement(
+                        "SELECT status FROM policy_corpus.t_policy_document WHERE id=? FOR UPDATE")) {
+                    docStatement.setObject(1, task.documentId());
+                    try (ResultSet result = docStatement.executeQuery()) {
+                        if (result.next()) docStatus = result.getString("status");
+                    }
+                }
+                String status = "";
+                String leaseOwner = "";
+                int attempts = -1;
+                boolean leaseValid = false;
+                try (PreparedStatement statement = connection.prepareStatement("""
+                        SELECT status, COALESCE(lease_owner,'') AS lease_owner, attempts,
+                               (lease_until IS NOT NULL AND lease_until > clock_timestamp()) AS lease_valid
+                        FROM policy_corpus.t_kb_document_task WHERE id=? FOR UPDATE
+                        """)) {
+                    statement.setObject(1, task.id());
+                    try (ResultSet result = statement.executeQuery()) {
+                        if (result.next()) {
+                            status = result.getString("status");
+                            leaseOwner = result.getString("lease_owner");
+                            attempts = result.getInt("attempts");
+                            leaseValid = result.getBoolean("lease_valid");
+                        }
+                    }
+                }
+                if (!"RUNNING".equals(status) || !owner.equals(leaseOwner)
+                        || attempts != task.attempts() || !leaseValid) {
+                    connection.rollback();
+                    return "LEASE_LOST";
+                }
+                if (docStatus == null) {
+                    connection.rollback();
+                    return "LEASE_LOST";
+                }
+                if ("CANCELLED".equals(docStatus) || "DELETING".equals(docStatus)) {
+                    connection.rollback();
+                    return "CANCELLED";
+                }
+                if ("COMPLETED".equals(docStatus) && profileId != null) {
+                    UUID publishedVersion = null;
+                    UUID publishedTask = null;
+                    int publishedAttempt = 0;
+                    try (PreparedStatement indexStatement = connection.prepareStatement("""
+                            SELECT version_id, published_task_id, COALESCE(published_attempt, 0) AS published_attempt
+                            FROM policy_corpus.t_document_index WHERE document_id=? AND profile_id=?
+                            """)) {
+                        indexStatement.setObject(1, task.documentId());
+                        indexStatement.setString(2, profileId);
+                        try (ResultSet result = indexStatement.executeQuery()) {
+                            if (result.next()) {
+                                publishedVersion = result.getObject("version_id", UUID.class);
+                                publishedTask = result.getObject("published_task_id", UUID.class);
+                                publishedAttempt = result.getInt("published_attempt");
+                            }
+                        }
+                    }
+                    // 只有索引发布指针由本任务写入时才允许补偿为 COMPLETED；旧索引不能作为本任务已完成的证据。
+                    if (publishedVersion != null && task.id().equals(publishedTask)) {
+                        int updated;
+                        try (PreparedStatement complete = connection.prepareStatement("""
+                                UPDATE policy_corpus.t_kb_document_task
+                                SET status='COMPLETED', lease_owner='', lease_until=NULL, error_message='',
+                                    finished_at=clock_timestamp(), updated_at=clock_timestamp(),
+                                    published_version_id=?, published_attempt=?,
+                                    published_at=COALESCE(published_at, clock_timestamp()),
+                                    next_attempt_at=clock_timestamp()
+                                WHERE id=? AND status='RUNNING' AND lease_owner=? AND attempts=?
+                                  AND lease_until > clock_timestamp()
+                                """)) {
+                            complete.setObject(1, publishedVersion);
+                            complete.setInt(2, publishedAttempt);
+                            complete.setObject(3, task.id());
+                            complete.setString(4, owner);
+                            complete.setInt(5, task.attempts());
+                            updated = complete.executeUpdate();
+                        }
+                        if (updated != 1) {
+                            connection.rollback();
+                            return "LEASE_LOST";
+                        }
+                        connection.commit();
+                        return "ALREADY_COMPLETED";
+                    }
+                }
+                int marked;
+                try (PreparedStatement mark = connection.prepareStatement("""
+                        UPDATE policy_corpus.t_policy_document d
+                        SET status='PROCESSING', error_message='', updated_at=clock_timestamp()
+                        FROM policy_corpus.t_kb_document_task t
+                        WHERE t.id=? AND t.document_id=d.id AND d.id=?
+                          AND t.status='RUNNING' AND t.lease_owner=? AND t.attempts=?
+                          AND t.lease_until > clock_timestamp()
+                          AND d.status IN ('PENDING','PROCESSING','COMPLETED')
+                        """)) {
+                    mark.setObject(1, task.id());
+                    mark.setObject(2, task.documentId());
+                    mark.setString(3, owner);
+                    mark.setInt(4, task.attempts());
+                    marked = mark.executeUpdate();
+                }
+                if (marked != 1) {
+                    connection.rollback();
+                    return "LEASE_LOST";
+                }
                 connection.commit();
+                return "READY";
             } catch (SQLException | RuntimeException e) {
                 connection.rollback();
                 throw e;
@@ -344,40 +406,105 @@ public class DocumentTaskRepository {
         }
     }
 
-    /** 记录任务失败：可重试且未超上限回到 PENDING，否则任务与文档进入 FAILED。 */
-    public void failTask(Task task, String error, boolean retryable) throws SQLException {
+    public boolean renewLease(UUID taskId, String owner, int attempt, Duration lease) throws SQLException {
+        try (Connection connection = connections.open(); PreparedStatement statement = connection.prepareStatement("""
+                UPDATE policy_corpus.t_kb_document_task
+                SET lease_until=clock_timestamp() + (? * interval '1 millisecond'), updated_at=clock_timestamp()
+                WHERE id=? AND status='RUNNING' AND lease_owner=? AND attempts=?
+                  AND lease_until > clock_timestamp()
+                """)) {
+            statement.setLong(1, Math.max(1000, lease.toMillis()));
+            statement.setObject(2, taskId);
+            statement.setString(3, owner);
+            statement.setInt(4, attempt);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
+    public boolean isRunning(Task task, String owner) throws SQLException {
+        try (Connection connection = connections.open(); PreparedStatement statement = connection.prepareStatement("""
+                SELECT 1 FROM policy_corpus.t_kb_document_task t
+                JOIN policy_corpus.t_policy_document d ON d.id=t.document_id
+                WHERE t.id=? AND t.document_id=? AND t.status='RUNNING' AND t.lease_owner=?
+                  AND t.attempts=? AND t.lease_until > clock_timestamp()
+                  AND d.status IN ('PENDING','PROCESSING')
+                """)) {
+            statement.setObject(1, task.id());
+            statement.setObject(2, task.documentId());
+            statement.setString(3, owner);
+            statement.setInt(4, task.attempts());
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next();
+            }
+        }
+    }
+
+    /** 记录任务失败：仅当前租约持有者且租约有效时生效；可重试时写入下次可领取时间（退避）。 */
+    public boolean failTask(Task task, String owner, String error, boolean retryable, Duration retryDelay)
+            throws SQLException {
         String message = error == null || error.isBlank() ? "文档处理失败" : error;
         if (message.length() > 1000) message = message.substring(0, 1000);
+        long delayMs = retryDelay == null ? 0 : Math.max(0, retryDelay.toMillis());
         boolean willRetry = retryable && task.attempts() < task.maxAttempts();
         try (Connection connection = connections.open()) {
             connection.setAutoCommit(false);
             try {
+                // 统一加锁顺序：文档 advisory 事务锁 -> 文档行 -> 任务行。
+                exec(connection, "SELECT pg_advisory_xact_lock(?)", task.documentId().getMostSignificantBits());
+                exec(connection, "SELECT id FROM policy_corpus.t_policy_document WHERE id=? FOR UPDATE", task.documentId());
+                int updated;
                 if (willRetry) {
-                    exec(connection, """
+                    try (PreparedStatement statement = connection.prepareStatement("""
                             UPDATE policy_corpus.t_kb_document_task
                             SET status='PENDING', lease_owner='', lease_until=NULL, error_message=?,
+                                next_attempt_at=clock_timestamp() + (? * interval '1 millisecond'),
                                 updated_at=clock_timestamp()
-                            WHERE id=? AND status='RUNNING'
-                            """, message, task.id());
-                    exec(connection, """
-                            UPDATE policy_corpus.t_policy_document
-                            SET status='PENDING', error_message='', updated_at=clock_timestamp()
-                            WHERE id=? AND status='PROCESSING'
-                            """, task.documentId());
+                            WHERE id=? AND status='RUNNING' AND lease_owner=? AND attempts=?
+                              AND lease_until > clock_timestamp()
+                            """)) {
+                        statement.setString(1, message);
+                        statement.setLong(2, delayMs);
+                        statement.setObject(3, task.id());
+                        statement.setString(4, owner);
+                        statement.setInt(5, task.attempts());
+                        updated = statement.executeUpdate();
+                    }
+                    if (updated == 1) {
+                        exec(connection, """
+                                UPDATE policy_corpus.t_policy_document
+                                SET status='PENDING', error_message='', updated_at=clock_timestamp()
+                                WHERE id=? AND status='PROCESSING'
+                                """, task.documentId());
+                    }
                 } else {
-                    exec(connection, """
+                    try (PreparedStatement statement = connection.prepareStatement("""
                             UPDATE policy_corpus.t_kb_document_task
                             SET status='FAILED', lease_owner='', lease_until=NULL, error_message=?,
-                                finished_at=clock_timestamp(), updated_at=clock_timestamp()
-                            WHERE id=?
-                            """, message, task.id());
-                    exec(connection, """
-                            UPDATE policy_corpus.t_policy_document
-                            SET status='FAILED', error_message=?, updated_at=clock_timestamp()
-                            WHERE id=? AND status IN ('PENDING','PROCESSING')
-                            """, message, task.documentId());
+                                finished_at=clock_timestamp(), updated_at=clock_timestamp(),
+                                next_attempt_at=clock_timestamp()
+                            WHERE id=? AND status='RUNNING' AND lease_owner=? AND attempts=?
+                              AND lease_until > clock_timestamp()
+                            """)) {
+                        statement.setString(1, message);
+                        statement.setObject(2, task.id());
+                        statement.setString(3, owner);
+                        statement.setInt(4, task.attempts());
+                        updated = statement.executeUpdate();
+                    }
+                    if (updated == 1) {
+                        exec(connection, """
+                                UPDATE policy_corpus.t_policy_document
+                                SET status='FAILED', error_message=?, updated_at=clock_timestamp()
+                                WHERE id=? AND status IN ('PENDING','PROCESSING')
+                                """, message, task.documentId());
+                    }
+                }
+                if (updated != 1) {
+                    connection.rollback();
+                    return false;
                 }
                 connection.commit();
+                return true;
             } catch (SQLException | RuntimeException e) {
                 connection.rollback();
                 throw e;

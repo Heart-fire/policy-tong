@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { normalizeKbIds, kbIdsQueryValue, readScopeConfirmRequired, writeScopeConfirmRequired } from '../utils/kbWorkbench.js'
 
 // 根据环境变量设置 API 基础 URL
 const API_BASE_URL =
@@ -63,32 +64,56 @@ export const getPersistentChatId = () => {
 
 // 问答使用的知识库范围：未选择时不传 kbIds，由后端默认检索公开政策库
 const SELECTED_KB_STORAGE_KEY = 'policy_selected_kb_ids'
+export const KB_SCOPE_CHANGE_EVENT = 'policy-kb-scope-changed'
 export const getSelectedKbIds = () => {
   try {
     const value = JSON.parse(localStorage.getItem(SELECTED_KB_STORAGE_KEY) || '[]')
-    return Array.isArray(value) ? value.filter((id) => typeof id === 'string' && id) : []
+    return normalizeKbIds(value)
   } catch {
     return []
   }
 }
-export const setSelectedKbIds = (ids) => {
-  const clean = Array.isArray(ids) ? [...new Set(ids.filter((id) => typeof id === 'string' && id))] : []
+const persistSelectedKbIds = (clean) => {
   if (clean.length) localStorage.setItem(SELECTED_KB_STORAGE_KEY, JSON.stringify(clean))
   else localStorage.removeItem(SELECTED_KB_STORAGE_KEY)
+}
+const dispatchKbScopeChange = (clean) => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(KB_SCOPE_CHANGE_EVENT, { detail: clean }))
+  }
+}
+export const isKbScopeConfirmationRequired = () => readScopeConfirmRequired(window.localStorage)
+// 用户主动选择/确认范围：更新范围并清除“待确认新范围”标记。
+export const setSelectedKbIds = (ids) => {
+  const clean = normalizeKbIds(Array.isArray(ids) ? ids : [])
+  persistSelectedKbIds(clean)
+  writeScopeConfirmRequired(window.localStorage, false)
+  dispatchKbScopeChange(clean)
+  return clean
+}
+// 权限失效导致自动移出范围时保留待确认标记，避免空选择被静默当成默认公开库。
+export const replaceSelectedKbIdsAfterInvalidation = (ids, removedCount = 0) => {
+  const clean = normalizeKbIds(Array.isArray(ids) ? ids : [])
+  persistSelectedKbIds(clean)
+  if (removedCount > 0) writeScopeConfirmRequired(window.localStorage, true)
+  dispatchKbScopeChange(clean)
   return clean
 }
 
+// 显式传入 kbIds 时以请求捕获的范围为准，保证页面展示与请求范围一致。
+const resolveKbIdsForRequest = (kbIds) => kbIdsQueryValue(Array.isArray(kbIds) ? kbIds : getSelectedKbIds())
+
 // 政策问答 SSE 流式对话
-export const chatWithPolicyApp = (message, chatId, model, enableWebSearch = false) => {
+export const chatWithPolicyApp = (message, chatId, model, enableWebSearch = false, kbIds = undefined) => {
   const params = { message, chatId, enableWebSearch }
   if (model) params.model = model
-  const kbIds = getSelectedKbIds()
-  if (kbIds.length) params.kbIds = kbIds.join(',')
+  const kbValue = resolveKbIdsForRequest(kbIds)
+  if (kbValue) params.kbIds = kbValue
   return connectSSE('/ai/policy_app/chat/sse', params)
 }
 
 // 信息采集研究员 Agent SSE 流式
-export const chatWithResearchAgent = (message, model, conversationId, enableWebSearch = false) => {
+export const chatWithResearchAgent = (message, model, conversationId, enableWebSearch = false, kbIds = undefined) => {
   let chatId = conversationId || sessionStorage.getItem('researchChatId')
   if (!chatId) {
     chatId = crypto.randomUUID()
@@ -96,8 +121,8 @@ export const chatWithResearchAgent = (message, model, conversationId, enableWebS
   }
   const params = { message, chatId, enableWebSearch }
   if (model) params.model = model
-  const kbIds = getSelectedKbIds()
-  if (kbIds.length) params.kbIds = kbIds.join(',')
+  const kbValue = resolveKbIdsForRequest(kbIds)
+  if (kbValue) params.kbIds = kbValue
   return connectSSE('/ai/research/chat', params)
 }
 
@@ -188,14 +213,16 @@ export const deleteKnowledgeBase = (id) =>
   request.delete(`/ai/kbs/${encodeURIComponent(id)}`, { headers: csrfHeaders }).then((r) => r.data)
 export const listKnowledgeBaseDocuments = (id, params = {}) =>
   request.get(`/ai/kbs/${encodeURIComponent(id)}/documents`, { params }).then((r) => r.data)
-export const uploadKnowledgeDocument = (id, file, title) => {
+export const uploadKnowledgeDocument = (id, file, title, options = {}) => {
   const form = new FormData()
   form.append('file', file)
   if (title) form.append('title', title)
   return request
     .post(`/ai/kbs/${encodeURIComponent(id)}/documents`, form, {
       headers: { 'X-Policy-Request': '1' },
-      timeout: 180000
+      timeout: 180000,
+      signal: options.signal,
+      onUploadProgress: options.onUploadProgress
     })
     .then((r) => r.data)
 }
@@ -365,6 +392,8 @@ export default {
   getPersistentChatId,
   getSelectedKbIds,
   setSelectedKbIds,
+  replaceSelectedKbIdsAfterInvalidation,
+  isKbScopeConfirmationRequired,
   listKnowledgeBases,
   createKnowledgeBase,
   updateKnowledgeBase,

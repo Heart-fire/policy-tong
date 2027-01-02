@@ -1,5 +1,5 @@
 <template>
-  <div class="chat-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+  <div class="chat-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed }" :style="shellStyle">
     <Transition name="chat-fade">
       <button
         v-if="sidebarOpen"
@@ -191,6 +191,23 @@
       </footer>
     </aside>
     </div>
+    <div
+      v-if="!sidebarCollapsed"
+      class="sidebar-resizer"
+      :class="{ dragging: sidebarResizing }"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整侧边栏宽度"
+      :aria-valuenow="sidebarWidth || 238"
+      aria-valuemin="200"
+      aria-valuemax="360"
+      tabindex="0"
+      title="拖动调整侧边栏宽度，双击恢复默认"
+      @pointerdown.prevent="startSidebarResize"
+      @dblclick="resetSidebarWidth"
+      @keydown.left.prevent="nudgeSidebarWidth(-12)"
+      @keydown.right.prevent="nudgeSidebarWidth(12)"
+    ></div>
     <main v-if="isKnowledgeRoute" class="shell-content-main">
       <router-view />
     </main>
@@ -451,6 +468,94 @@
         ↓
       </button>
       <div v-if="!selectionMode" class="composer-area">
+        <div v-if="selectedMode !== 'writing'" ref="scopeAreaRef" class="composer-scope">
+          <span class="scope-label">检索范围</span>
+          <span v-if="kbScopeNeedsConfirm" class="scope-pending">待确认新范围</span>
+          <template v-if="kbScopeIds.length">
+            <span
+              v-for="id in kbScopeIds"
+              :key="id"
+              class="scope-pill"
+              :class="{ invalid: invalidScopeIds.includes(id) }"
+              :title="kbScopeName(id)"
+            >
+              <span class="scope-pill-name">{{ kbScopeName(id) }}</span>
+              <button
+                type="button"
+                class="scope-pill-x"
+                :aria-label="`移出 ${kbScopeName(id)}`"
+                @click="removeKbScope(id)"
+              >×</button>
+            </span>
+          </template>
+          <span v-else-if="!kbScopeNeedsConfirm" class="scope-default">未选择 · 默认公开政策库</span>
+          <button
+            type="button"
+            class="scope-adjust"
+            aria-haspopup="dialog"
+            :aria-expanded="scopePickerOpen"
+            @click="toggleScopePicker"
+          >调整范围</button>
+          <div v-if="scopePickerOpen" class="scope-popover" role="dialog" aria-label="选择检索范围">
+            <div class="scope-popover-head">
+              <strong>检索范围</strong>
+              <button type="button" class="scope-link" @click="scopePickerOpen = false">完成</button>
+            </div>
+            <p class="scope-popover-hint">不选时默认检索公开政策库；一次最多选择 10 个知识库。</p>
+            <div v-if="kbCatalogLoading" class="scope-empty">加载知识库列表…</div>
+            <div v-else-if="!kbCatalog.length" class="scope-empty">
+              {{ kbCatalogError || '暂无可访问的知识库' }}
+              <button type="button" class="scope-link" @click="refreshKbCatalog()">重试</button>
+            </div>
+            <div v-else class="scope-popover-list">
+              <template v-if="scopeCatalogGroups.publicKbs.length">
+                <div class="scope-group-label">公开知识库</div>
+                <button
+                  v-for="kb in scopeCatalogGroups.publicKbs"
+                  :key="kb.id"
+                  type="button"
+                  class="scope-option"
+                  :class="{ on: kbScopeIds.includes(kb.id) }"
+                  :aria-pressed="kbScopeIds.includes(kb.id)"
+                  @click="toggleKbScopeOption(kb.id)"
+                >
+                  <span class="scope-option-name">{{ kb.name }}</span>
+                  <span class="scope-option-mark">{{ kbScopeIds.includes(kb.id) ? '✓' : '' }}</span>
+                </button>
+              </template>
+              <template v-if="scopeCatalogGroups.privateKbs.length">
+                <div class="scope-group-label">可访问的私有库</div>
+                <button
+                  v-for="kb in scopeCatalogGroups.privateKbs"
+                  :key="kb.id"
+                  type="button"
+                  class="scope-option"
+                  :class="{ on: kbScopeIds.includes(kb.id) }"
+                  :aria-pressed="kbScopeIds.includes(kb.id)"
+                  @click="toggleKbScopeOption(kb.id)"
+                >
+                  <span class="scope-option-name">{{ kb.name }}</span>
+                  <span class="scope-option-role">{{ scopeRoleLabel(kb.role) }}</span>
+                  <span class="scope-option-mark">{{ kbScopeIds.includes(kb.id) ? '✓' : '' }}</span>
+                </button>
+              </template>
+            </div>
+            <div class="scope-popover-foot">
+              <button v-if="kbScopeNeedsConfirm" type="button" class="scope-link scope-confirm-btn" @click="confirmCurrentScope">
+                {{ kbScopeIds.length ? '确认当前范围' : '确认使用公开政策库' }}
+              </button>
+              <button type="button" class="scope-link" @click="resetScopeToDefault">重置为公开政策库</button>
+            </div>
+          </div>
+        </div>
+        <div v-if="(scopeError || kbScopeNeedsConfirm) && selectedMode !== 'writing'" class="scope-alert" role="alert">
+          <span>{{ scopeError || '之前选择的知识库已失效，请确认新的检索范围后再提问。' }}</span>
+          <button v-if="kbScopeNeedsConfirm" type="button" class="scope-link scope-confirm-btn" @click="confirmCurrentScope">
+            {{ kbScopeIds.length ? '确认当前范围' : '确认使用公开政策库' }}
+          </button>
+          <button type="button" class="scope-link" @click="openScopePicker">重新选择</button>
+          <button v-if="!kbScopeNeedsConfirm || kbScopeIds.length" type="button" class="scope-link" @click="resetScopeToDefault">重置为公开政策库</button>
+        </div>
         <Transition name="chat-expand">
           <div v-if="selectedMode === 'writing' && writingTypePanelOpen" class="writing-types-reveal">
             <div class="writing-types-clip">
@@ -1342,6 +1447,7 @@
       :open="sourcesOpen"
       @close="sourcesOpen = false"
     />
+    <UploadTaskPanel />
   </div>
 </template>
 
@@ -1378,10 +1484,18 @@ import {
   uploadAvatar,
   loginAccount,
   registerAccount,
-  logoutAccount
+  logoutAccount,
+  listKnowledgeBases,
+  getSelectedKbIds,
+  setSelectedKbIds,
+  isKbScopeConfirmationRequired,
+  KB_SCOPE_CHANGE_EVENT
 } from '../api'
 import EvidencePanel from '../components/EvidencePanel.vue'
 import ResearchProgress from '../components/ResearchProgress.vue'
+import UploadTaskPanel from '../components/UploadTaskPanel.vue'
+import { findInvalidKbIds, groupKnowledgeBases, MAX_SCOPE_KBS, normalizeKbIds } from '../utils/kbWorkbench.js'
+import { resetUploadTasks, syncUploadTasksAccount } from '../stores/uploadTasks.js'
 import { renderAnswer } from '../utils/markdown.js'
 import { vMermaid } from '../directives/mermaid.js'
 import { answerWithSources, citedSources } from '../utils/evidence.js'
@@ -1464,9 +1578,207 @@ const composerPlaceholder = computed(() =>
       ? '想深入分析什么政策问题？可按需查证知识库与公开官方资料…'
       : '想了解什么政策？可以直接问，也可以接着追问…'
 )
+
+// ── 检索范围（显式选择才携带 kbIds；未选择时由后端使用默认公开库） ──
+const scopeAreaRef = ref(null)
+const kbScopeIds = ref(getSelectedKbIds())
+const kbCatalog = ref([])
+const kbCatalogLoading = ref(false)
+const kbCatalogLoaded = ref(false)
+const kbCatalogError = ref('')
+const invalidScopeIds = ref([])
+const kbScopeNeedsConfirm = ref(isKbScopeConfirmationRequired())
+const scopePickerOpen = ref(false)
+const scopeError = ref('')
+const scopeValidating = ref(false)
+const scopeCatalogGroups = computed(() => groupKnowledgeBases(kbCatalog.value))
+
+function scopeRoleLabel(role) {
+  return { OWNER: '所有者', EDITOR: '编辑者', VIEWER: '只读', ADMIN: '管理员', USER: '普通用户' }[role] || role || '只读'
+}
+
+function kbScopeName(id) {
+  if (invalidScopeIds.value.includes(id)) return '已失效的知识库'
+  const found = kbCatalog.value.find((kb) => kb.id === id)
+  return found?.name || `知识库 ${String(id).slice(0, 8)}`
+}
+
+async function refreshKbCatalog() {
+  kbCatalogLoading.value = true
+  kbCatalogError.value = ''
+  try {
+    const list = await listKnowledgeBases()
+    kbCatalog.value = Array.isArray(list) ? list : []
+    kbCatalogLoaded.value = true
+    const invalid = findInvalidKbIds(kbScopeIds.value, kbCatalog.value)
+    invalidScopeIds.value = invalid
+    if (invalid.length) scopeError.value = '所选知识库已失效或无访问权限，请重新选择检索范围后再提问。'
+    else if (kbScopeNeedsConfirm.value) scopeError.value = '之前选择的知识库已失效或无访问权限，已移出问答范围。请确认新的检索范围后再提问。'
+    else scopeError.value = ''
+    return kbCatalog.value
+  } catch {
+    kbCatalogError.value = '知识库范围加载失败，请重试'
+    return null
+  } finally {
+    kbCatalogLoading.value = false
+  }
+}
+
+function applyKbScope(ids) {
+  const clean = setSelectedKbIds(normalizeKbIds(ids))
+  kbScopeIds.value = clean
+  kbScopeNeedsConfirm.value = false
+  invalidScopeIds.value = []
+  scopeError.value = ''
+}
+
+function handleScopeChangeEvent(event) {
+  kbScopeIds.value = normalizeKbIds(Array.isArray(event?.detail) ? event.detail : getSelectedKbIds())
+  kbScopeNeedsConfirm.value = isKbScopeConfirmationRequired()
+  refreshKbCatalog()
+}
+
+function syncScopeFromStorage() {
+  kbScopeIds.value = getSelectedKbIds()
+  kbScopeNeedsConfirm.value = isKbScopeConfirmationRequired()
+  invalidScopeIds.value = invalidScopeIds.value.filter((id) => kbScopeIds.value.includes(id))
+  refreshKbCatalog()
+}
+
+// 用户确认新的检索范围（保留当前剩余范围，空范围即明确改用公开政策库）。
+function confirmCurrentScope() {
+  const clean = setSelectedKbIds(kbScopeIds.value)
+  kbScopeIds.value = clean
+  kbScopeNeedsConfirm.value = false
+  invalidScopeIds.value = []
+  scopeError.value = ''
+  scopePickerOpen.value = false
+  refreshKbCatalog()
+}
+
+function toggleScopePicker() {
+  scopePickerOpen.value = !scopePickerOpen.value
+  if (scopePickerOpen.value) refreshKbCatalog()
+}
+
+function openScopePicker() {
+  scopePickerOpen.value = true
+  refreshKbCatalog()
+}
+
+function toggleKbScopeOption(id) {
+  if (kbScopeIds.value.includes(id)) {
+    applyKbScope(kbScopeIds.value.filter((item) => item !== id))
+    return
+  }
+  if (kbScopeIds.value.length >= MAX_SCOPE_KBS) {
+    scopeError.value = '一次最多选择 10 个知识库'
+    return
+  }
+  applyKbScope([...kbScopeIds.value, id])
+}
+
+function removeKbScope(id) {
+  applyKbScope(kbScopeIds.value.filter((item) => item !== id))
+}
+
+function resetScopeToDefault() {
+  applyKbScope([])
+  scopePickerOpen.value = false
+}
+
+// 发送前确认显式检索范围：库被删除或权限被撤销时先提示重新选择，不自动改走默认公开库。
+async function validateScopeForSend() {
+  if (selectedMode.value === 'writing') return true
+  if (kbScopeNeedsConfirm.value) {
+    scopeError.value = '之前选择的知识库已失效或无访问权限，已移出问答范围。请确认新的检索范围后再提问。'
+    return false
+  }
+  const ids = normalizeKbIds(kbScopeIds.value)
+  if (!ids.length) {
+    invalidScopeIds.value = []
+    scopeError.value = ''
+    return true
+  }
+  scopeValidating.value = true
+  try {
+    const list = await listKnowledgeBases()
+    kbCatalog.value = Array.isArray(list) ? list : []
+    kbCatalogLoaded.value = true
+    const invalid = findInvalidKbIds(ids, kbCatalog.value)
+    invalidScopeIds.value = invalid
+    if (invalid.length) {
+      scopeError.value = '所选知识库已失效或无访问权限，请重新选择检索范围后再提问。'
+      scopePickerOpen.value = true
+      return false
+    }
+    scopeError.value = ''
+    return true
+  } catch {
+    // 范围校验请求失败时不阻断提问，由服务端 KbAccessService 做最终权限校验。
+    return true
+  } finally {
+    scopeValidating.value = false
+  }
+}
 const sourcesOpen = ref(false)
 const sidebarOpen = ref(false)
 const sidebarCollapsed = ref(false)
+const SIDEBAR_WIDTH_KEY = 'policy_chat_sidebar_width_v1'
+function readSidebarWidth() {
+  try {
+    const value = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    return Number.isFinite(value) && value >= 200 && value <= 360 ? Math.round(value) : 0
+  } catch { return 0 }
+}
+const sidebarWidth = ref(readSidebarWidth())
+const sidebarResizing = ref(false)
+const shellStyle = computed(() => (sidebarWidth.value ? { '--sidebar-width': `${sidebarWidth.value}px` } : {}))
+let sidebarDrag = null
+function clampSidebarWidth(value) {
+  return Math.min(360, Math.max(200, Math.round(value)))
+}
+function persistSidebarWidth() {
+  try {
+    if (sidebarWidth.value) window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth.value))
+  } catch { /* ignore */ }
+}
+function onSidebarResizeMove(event) {
+  if (!sidebarDrag) return
+  sidebarWidth.value = clampSidebarWidth(sidebarDrag.startWidth + (event.clientX - sidebarDrag.startX))
+}
+function stopSidebarResize() {
+  if (!sidebarDrag) return
+  sidebarDrag = null
+  sidebarResizing.value = false
+  document.body.style.userSelect = ''
+  document.body.style.cursor = ''
+  window.removeEventListener('pointermove', onSidebarResizeMove)
+  window.removeEventListener('pointerup', stopSidebarResize)
+  window.removeEventListener('pointercancel', stopSidebarResize)
+  persistSidebarWidth()
+}
+function startSidebarResize(event) {
+  if (event.button !== undefined && event.button !== 0) return
+  const current = sidebarWidth.value || document.querySelector('.sidebar')?.getBoundingClientRect().width || 238
+  sidebarDrag = { startX: event.clientX, startWidth: current }
+  sidebarResizing.value = true
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = 'col-resize'
+  window.addEventListener('pointermove', onSidebarResizeMove)
+  window.addEventListener('pointerup', stopSidebarResize)
+  window.addEventListener('pointercancel', stopSidebarResize)
+}
+function resetSidebarWidth() {
+  stopSidebarResize()
+  sidebarWidth.value = 0
+  try { window.localStorage.removeItem(SIDEBAR_WIDTH_KEY) } catch { /* ignore */ }
+}
+function nudgeSidebarWidth(delta) {
+  const current = sidebarWidth.value || document.querySelector('.sidebar')?.getBoundingClientRect().width || 238
+  sidebarWidth.value = clampSidebarWidth(current + delta)
+  persistSidebarWidth()
+}
 const historyQuery = ref('')
 const historySearchOpen = ref(false)
 const historySearchButton = ref(null)
@@ -2291,6 +2603,10 @@ function pickGender(index) {
   closeGenderMenu(true)
 }
 
+function notifyAuthChanged() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('policy-auth-changed'))
+}
+
 function toAuthUser(data) {
   return {
     id: data.id,
@@ -2579,6 +2895,7 @@ async function submitAuth() {
         ? await registerAccount(username, password)
         : await loginAccount(username, password)
     authUser.value = toAuthUser(data)
+    notifyAuthChanged()
     const pending = loginFeature.value
     loginFeature.value = ''
     loginForm.value = { username: '', password: '' }
@@ -2605,8 +2922,12 @@ async function logout() {
     /* 网络异常也清理本地登录态，游客问答仍可用。 */
   }
   authUser.value = null
+  notifyAuthChanged()
   accountMenuOpen.value = false
   profileView.value = false
+  resetUploadTasks()
+  applyKbScope([])
+  refreshKbCatalog()
   syncAccountData()
   if (selectedMode.value === 'research') selectedMode.value = 'qa'
   handleNewChat()
@@ -2683,15 +3004,22 @@ const addMessage = (content, isUser) => {
 }
 
 // ── 发送消息（SSE 调用，保留原有逻辑）────────────────────
-const sendMessage = (repeat = false) => {
-  if (!inputMessage.value.trim() || connectionStatus.value === 'connecting')
+const sendMessage = async (repeat = false) => {
+  if (!inputMessage.value.trim() || connectionStatus.value === 'connecting' || scopeValidating.value)
     return
   if (selectedMode.value === 'research' && !authUser.value) {
     requireLogin('深度分析')
     return
   }
+  if (selectedMode.value !== 'writing') {
+    const scopeOk = await validateScopeForSend()
+    if (!scopeOk) return
+    if (!inputMessage.value.trim() || connectionStatus.value === 'connecting') return
+  }
 
   const text = inputMessage.value.trim()
+  const requestMode = selectedMode.value
+  const requestKbIds = requestMode === 'writing' ? [] : [...kbScopeIds.value]
   if (repeat !== true) addMessage(text, true)
   inputMessage.value = ''
 
@@ -2702,7 +3030,6 @@ const sendMessage = (repeat = false) => {
   if (eventSource) eventSource.close()
 
   const requestChatId = chatId.value
-  const requestMode = selectedMode.value
   const requestWebSearch = requestMode !== 'writing' && webSearchEnabled.value
   const aiMessageIndex = messages.value.length
   addMessage('', false)
@@ -2710,10 +3037,10 @@ const sendMessage = (repeat = false) => {
   connectionStatus.value = 'connecting'
   const stream =
     requestMode === 'research'
-      ? chatWithResearchAgent(text, undefined, requestChatId, requestWebSearch)
+      ? chatWithResearchAgent(text, undefined, requestChatId, requestWebSearch, requestKbIds)
       : requestMode === 'writing'
         ? chatWithWriting(text, undefined, requestChatId, writingType.value || undefined)
-        : chatWithPolicyApp(text, requestChatId, undefined, requestWebSearch)
+        : chatWithPolicyApp(text, requestChatId, undefined, requestWebSearch, requestKbIds)
   eventSource = stream
   const isCurrent = () =>
     eventSource === stream && chatId.value === requestChatId
@@ -3017,6 +3344,9 @@ function handleDocumentClick(event) {
   if (accountMenuOpen.value && !accountAreaRef.value?.contains(event.target)) {
     accountMenuOpen.value = false
   }
+  if (scopePickerOpen.value && !scopeAreaRef.value?.contains(event.target)) {
+    scopePickerOpen.value = false
+  }
   if (historyMenuOpen.value) closeHistoryMenu()
   if (genderMenuOpen.value && !genderSelectRef.value?.contains(event.target)) {
     genderMenuOpen.value = false
@@ -3025,6 +3355,10 @@ function handleDocumentClick(event) {
 
 function handleGlobalKeydown(event) {
   if (event.key !== 'Escape') return
+  if (scopePickerOpen.value) {
+    scopePickerOpen.value = false
+    return
+  }
   if (logoutConfirmOpen.value) {
     logoutConfirmOpen.value = false
     return
@@ -3067,18 +3401,46 @@ function syncRouteView() {
   }
 }
 watch(() => route.name, syncRouteView, { immediate: true })
+watch(authUser, (next, prev) => {
+  const nextId = next?.id || ''
+  const prevId = prev?.id || ''
+  if (nextId) syncUploadTasksAccount(nextId).catch(() => {})
+  else resetUploadTasks()
+  // 切换账号时清理上一账号的显式检索范围，普通入口恢复默认公开库。
+  if (prevId && nextId !== prevId) applyKbScope([])
+  refreshKbCatalog()
+})
 watch(authUser, () => { if (route.name === 'Favorites') syncRouteView() })
+// 「在此库提问」：知识库页先写入范围，再带 newChat 回到会话页，这里开启新对话。
+watch(
+  () => [route.path, route.query.newChat],
+  () => {
+    if (route.path === '/' && route.query.newChat) {
+      handleNewChat()
+      syncScopeFromStorage()
+      router.replace({ path: '/' })
+    }
+  },
+  { immediate: true }
+)
 
 onMounted(() => {
   chatId.value = crypto.randomUUID()
   loadCurrentUser().then(() => {
     authLoaded = true
-    if (authUser.value) syncAccountData()
+    if (authUser.value) {
+      syncAccountData()
+      syncUploadTasksAccount(authUser.value.id).catch(() => {})
+    } else {
+      resetUploadTasks()
+    }
+    syncScopeFromStorage()
     syncRouteView()
   })
   loadWritingTypes()
   document.addEventListener('click', handleDocumentClick)
   window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener(KB_SCOPE_CHANGE_EVENT, handleScopeChangeEvent)
   // 只清理旧版游客记录，其他业务存储保持原样。
   try {
     localStorage.removeItem('policyChatSessions')
@@ -3093,10 +3455,12 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopSidebarResize()
   composerMotion?.cancel()
   stopGenerate()
   document.removeEventListener('click', handleDocumentClick)
   window.removeEventListener('keydown', handleGlobalKeydown)
+  window.removeEventListener(KB_SCOPE_CHANGE_EVENT, handleScopeChangeEvent)
 })
 </script>
 <style scoped>
@@ -5857,5 +6221,135 @@ onBeforeUnmount(() => {
   background: #eaf1ff;
   color: #2563eb;
   font-weight: 600;
+}
+
+/* 检索范围展示与调整（「在此库提问」进入后默认只选当前库） */
+.composer-scope {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 4px 8px;
+  font-size: 12px;
+  color: #475569;
+}
+.scope-label { color: #64748b; font-weight: 600; }
+.scope-default { color: #64748b; }
+.scope-pending { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #fff7ed; color: #c2410c; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.scope-confirm-btn { font-weight: 700; color: #1d4ed8; }
+.scope-popover-foot { gap: 12px; }
+.scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  background: #eaf1ff;
+  color: #2563eb;
+  font-size: 12px;
+}
+.scope-pill.invalid { background: #fef2f2; color: #b91c1c; }
+.scope-pill-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-pill-x {
+  border: none;
+  background: transparent;
+  color: inherit;
+  width: 16px;
+  height: 16px;
+  line-height: 1;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 13px;
+}
+.scope-pill-x:hover { background: rgba(37, 99, 235, 0.12); }
+.scope-adjust {
+  border: 1px solid #dbe7ff;
+  background: #fff;
+  color: #2563eb;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.scope-adjust:hover { background: #f5f8ff; }
+.scope-link { border: none; background: transparent; color: #2563eb; font-size: 12px; padding: 0; cursor: pointer; }
+.scope-alert {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 4px 8px;
+  padding: 7px 10px;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.scope-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(340px, 56vh);
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid #dbe2ea;
+  border-radius: 12px;
+  box-shadow: 0 16px 44px rgba(15, 23, 42, 0.18);
+  padding: 10px 12px;
+  color: #1e293b;
+}
+.scope-popover-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.scope-popover-head strong { font-size: 13px; }
+.scope-popover-hint { margin: 0 0 6px; font-size: 11px; color: #64748b; line-height: 1.5; }
+.scope-empty { padding: 8px 2px; font-size: 12px; color: #64748b; display: flex; align-items: center; gap: 8px; }
+.scope-popover-list { display: flex; flex-direction: column; gap: 2px; }
+.scope-group-label { margin: 6px 2px 2px; font-size: 11px; font-weight: 600; color: #94a3b8; }
+.scope-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 7px;
+  padding: 6px 7px;
+  font-size: 12.5px;
+  color: #334155;
+  text-align: left;
+  cursor: pointer;
+}
+.scope-option:hover { background: #f1f5f9; }
+.scope-option.on { background: #eaf1ff; color: #2563eb; font-weight: 600; }
+.scope-option-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-option-role { font-size: 10px; color: #64748b; background: #f1f5f9; border-radius: 4px; padding: 1px 4px; }
+.scope-option-mark { width: 14px; text-align: center; color: #2563eb; font-weight: 700; }
+.scope-popover-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid #eef2f7; display: flex; justify-content: flex-end; }
+
+/* 全局侧边栏右边界可拖拽：悬停高亮分割线并显示手柄 */
+.chat-shell { position: relative; }
+.sidebar-resizer {
+  position: absolute; top: 0; bottom: 0; left: var(--sidebar-width); width: 10px;
+  transform: translateX(-50%); z-index: 30; cursor: col-resize; touch-action: none; outline: none;
+}
+.sidebar-resizer::before {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+  transform: translateX(-50%); background: transparent; transition: background 0.15s;
+}
+.sidebar-resizer::after {
+  content: ''; position: absolute; top: 50%; left: 50%; width: 4px; height: 34px;
+  transform: translate(-50%, -50%); border-radius: 999px; background: #cbd5e1;
+  opacity: 0; transition: opacity 0.15s, background 0.15s;
+}
+.sidebar-resizer:hover::before, .sidebar-resizer:focus-visible::before, .sidebar-resizer.dragging::before { background: #93c5fd; }
+.sidebar-resizer:hover::after, .sidebar-resizer:focus-visible::after, .sidebar-resizer.dragging::after { opacity: 1; background: #60a5fa; }
+@media (max-width: 760px) {
+  .sidebar-resizer { display: none; }
 }
 </style>

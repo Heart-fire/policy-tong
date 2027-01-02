@@ -204,6 +204,8 @@ public class KnowledgeBaseRepository {
                 run(connection, "DELETE FROM policy_corpus.t_document_index WHERE document_id IN (" + docs + ")", kbId);
                 run(connection, "DELETE FROM policy_corpus.t_policy_attachment WHERE parent_document_id IN (" + docs + ") OR document_id IN (" + docs + ")", kbId, kbId);
                 run(connection, "DELETE FROM policy_corpus.t_policy_embedding WHERE version_id IN (" + versions + ")", kbId);
+                // 分块修订记录通过 kb_id 引用知识库，需先于知识库与分块清理，避免删除知识库时外键冲突。
+                run(connection, "DELETE FROM policy_corpus.t_policy_chunk_revision WHERE kb_id=? OR document_id IN (" + docs + ")", kbId, kbId);
                 run(connection, "DELETE FROM policy_corpus.t_policy_chunk WHERE version_id IN (" + versions + ")", kbId);
                 run(connection, "DELETE FROM policy_corpus.t_policy_metadata_snapshot WHERE document_id IN (" + docs + ")", kbId);
                 run(connection, "DELETE FROM policy_corpus.t_policy_version WHERE document_id IN (" + docs + ")", kbId);

@@ -63,7 +63,8 @@ public final class PolicyCorpusRepository {
             "/db/policy-corpus/V010__keyword_trigram_index.sql",
             "/db/policy-corpus/V011__qa_run_steps.sql",
             "/db/policy-corpus/V012__qa_run_step_details.sql",
-            "/db/policy-corpus/V013__embedding_hnsw_index.sql"
+            "/db/policy-corpus/V013__embedding_hnsw_index.sql",
+            "/db/policy-corpus/V014__upload_task_fencing_and_retry.sql"
     };
 
     /** 版本级元数据，来源于采集清单（v2）或附件继承；缺失字段为空的默认值，效力类别默认 UNKNOWN。 */
@@ -675,6 +676,11 @@ public final class PolicyCorpusRepository {
     /** 用户上传文档的已发布结果。 */
     public record UploadedDocument(UUID documentId, UUID versionId, String title, int chunks, boolean duplicate) { }
 
+    /** 发布事务内任务行 fencing 校验失败：当前执行已不再持有任务租约，必须放弃写入。 */
+    public static class LeaseLostException extends RuntimeException {
+        public LeaseLostException(String message) { super(message); }
+    }
+
     /** 按知识库与文件内容哈希查找已上传文档，用于重复上传幂等返回。 */
     public java.util.Optional<UploadedDocument> findUploadedDocument(UUID kbId, String fileSha256) throws SQLException {
         if (kbId == null || fileSha256 == null || !fileSha256.matches("[0-9a-f]{64}")) return java.util.Optional.empty();
@@ -697,11 +703,15 @@ public final class PolicyCorpusRepository {
         }
     }
 
-    /** 保存用户上传文档：短事务内登记文档、版本、分块、向量、元数据快照与发布指针。 */
-    public UploadedDocument saveUploadedDocument(UUID kbId, String fileName, String fileSha256, String title,
+    /** 保存用户上传文档：同一短事务内完成 fencing 校验、版本/分块/向量、发布指针、文档状态与任务 COMPLETED。 */
+    public UploadedDocument saveUploadedDocument(UUID taskId, String owner, int attempt,
+                                                 UUID kbId, String fileName, String fileSha256, String title,
                                                  String recipe, List<HtmlPolicyParser.Block> chunks,
                                                  Profile profile, List<float[]> vectors, String datasetRoot,
                                                  String rawPath) throws SQLException, IOException {
+        if (taskId == null || owner == null || owner.isBlank() || attempt < 1) {
+            throw new LeaseLostException("缺少任务执行凭证");
+        }
         if (kbId == null) throw new IllegalArgumentException("知识库标识不能为空");
         if (fileSha256 == null || !fileSha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("文件哈希无效");
         if (title == null || title.isBlank()) throw new IllegalArgumentException("文档标题不能为空");
@@ -729,6 +739,7 @@ public final class PolicyCorpusRepository {
         try (var connection = connections.open()) {
             connection.setAutoCommit(false);
             try {
+                // 统一加锁顺序：文档 advisory 事务锁 -> 文档行 -> 任务行（与取消/准备/失败回写一致）。
                 execute(connection, "SELECT pg_advisory_xact_lock(?)", documentId.getMostSignificantBits());
                 String currentStatus = null;
                 try (var existing = connection.prepareStatement(
@@ -736,6 +747,21 @@ public final class PolicyCorpusRepository {
                     existing.setObject(1, documentId);
                     try (var result = existing.executeQuery()) {
                         if (result.next()) currentStatus = result.getString(1);
+                    }
+                }
+                // 锁任务行并校验 fencing：仅当前租约持有者且租约未过期才能继续发布。
+                try (var leaseStatement = connection.prepareStatement("""
+                        SELECT status, COALESCE(lease_owner,'') AS lease_owner, attempts,
+                               (lease_until IS NOT NULL AND lease_until > clock_timestamp()) AS lease_valid
+                        FROM policy_corpus.t_kb_document_task WHERE id=? FOR UPDATE
+                        """)) {
+                    leaseStatement.setObject(1, taskId);
+                    try (var lease = leaseStatement.executeQuery()) {
+                        if (!lease.next() || !"RUNNING".equals(lease.getString("status"))
+                                || !owner.equals(lease.getString("lease_owner"))
+                                || lease.getInt("attempts") != attempt || !lease.getBoolean("lease_valid")) {
+                            throw new LeaseLostException("任务租约已失效或归属已变更");
+                        }
                     }
                 }
                 if (currentStatus != null && ("CANCELLED".equals(currentStatus) || "DELETING".equals(currentStatus))) {
@@ -781,18 +807,44 @@ public final class PolicyCorpusRepository {
                             vectorLiteral(vectors.get(i), profile.dimensions()));
                 }
                 UUID metadataId = ensureMetadataSnapshot(connection, sourceId, documentId, metadata, captureId, observed);
+                OffsetDateTime publishedAt = OffsetDateTime.now();
                 execute(connection, """
-                        INSERT INTO policy_corpus.t_document_index(document_id,profile_id,version_id,metadata_id,capture_id,observed_at)
-                        VALUES(?,?,?,?,?,?)
+                        INSERT INTO policy_corpus.t_document_index
+                          (document_id,profile_id,version_id,metadata_id,capture_id,observed_at,
+                           published_task_id,published_attempt,published_at)
+                        VALUES(?,?,?,?,?,?,?,?,?)
                         ON CONFLICT (document_id,profile_id) DO UPDATE SET
                           version_id=EXCLUDED.version_id, metadata_id=EXCLUDED.metadata_id,
-                          capture_id=EXCLUDED.capture_id, observed_at=EXCLUDED.observed_at
-                        """, documentId, profile.id(), versionId, metadataId, captureId, observed);
+                          capture_id=EXCLUDED.capture_id, observed_at=EXCLUDED.observed_at,
+                          published_task_id=EXCLUDED.published_task_id,
+                          published_attempt=EXCLUDED.published_attempt,
+                          published_at=EXCLUDED.published_at
+                        """, documentId, profile.id(), versionId, metadataId, captureId, observed,
+                        taskId, attempt, publishedAt);
                 execute(connection, """
                         UPDATE policy_corpus.t_policy_document
                         SET title=?, file_name=?, status='COMPLETED', error_message='', updated_at=clock_timestamp()
                         WHERE id=?
                         """, title, fileName == null ? "" : fileName, documentId);
+                // 任务 COMPLETED 与索引指针/文档状态同事务提交；租约到期或归属变更则整笔回滚。
+                int finished;
+                try (var finish = connection.prepareStatement("""
+                        UPDATE policy_corpus.t_kb_document_task
+                        SET status='COMPLETED', lease_owner='', lease_until=NULL, error_message='',
+                            finished_at=clock_timestamp(), updated_at=clock_timestamp(),
+                            published_version_id=?, published_attempt=?, published_at=clock_timestamp(),
+                            next_attempt_at=clock_timestamp()
+                        WHERE id=? AND status='RUNNING' AND lease_owner=? AND attempts=?
+                          AND lease_until > clock_timestamp()
+                        """)) {
+                    finish.setObject(1, versionId);
+                    finish.setInt(2, attempt);
+                    finish.setObject(3, taskId);
+                    finish.setString(4, owner);
+                    finish.setInt(5, attempt);
+                    finished = finish.executeUpdate();
+                }
+                if (finished != 1) throw new LeaseLostException("提交前租约已失效");
                 connection.commit();
                 return new UploadedDocument(documentId, versionId, title, chunks.size(), false);
             } catch (SQLException | RuntimeException e) {
